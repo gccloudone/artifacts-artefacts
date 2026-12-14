@@ -29,10 +29,17 @@ jobs:
     env:
       IMAGE_NAME: ssc-aurora-docker-local/${{ inputs.app }}
     strategy:
+      fail-fast: false
       matrix:
         dockerfile: [standard, chainguard]
 
     steps:
+      - name: Start GBS Capture
+        id: sensor
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@0d01fb9b739969f7305a7d0bd6c26743759901e2 # v1.4.0
+        with:
+          mode: analyze
+
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -83,6 +90,14 @@ jobs:
           echo "Scanning ${{ matrix.dockerfile }} image..."
           jf docker scan $IMAGE_TAG --project=ssc-aurora
 
+      - name: Stop GBS Capture
+        id: stop-sensor
+        if: ${{ always() && steps.sensor.outcome == 'success' }}
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@0d01fb9b739969f7305a7d0bd6c26743759901e2 # v1.4.0
+        with:
+          mode: analyze
+          artifact-prefix: '${{ inputs.app }}-${{ matrix.dockerfile }}-'
+
   cleanup:
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
@@ -92,6 +107,12 @@ jobs:
       contents: read
 
     steps:
+      - name: Start GBS Capture
+        id: sensor
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@0d01fb9b739969f7305a7d0bd6c26743759901e2 # v1.4.0
+        with:
+          mode: analyze
+
       - name: Setup JFrog CLI with OIDC
         uses: jfrog/setup-jfrog-cli@v4
         id: setup-jfrog-cli
@@ -115,27 +136,77 @@ jobs:
           echo "Cleanup saves storage costs and improves performance"
           echo "Run 'jf rt delete \"repo/*\" --older-than=30d' to clean manually"
 
+      - name: Stop GBS Capture
+        id: stop-sensor
+        if: ${{ always() && steps.sensor.outcome == 'success' }}
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@0d01fb9b739969f7305a7d0bd6c26743759901e2 # v1.4.0
+        with:
+          mode: analyze
+          artifact-prefix: '${{ inputs.app }}-cleanup-'
+
+  analyze:
+    name: Analyze GBS Captures
+    needs: [build-and-scan, cleanup]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      contents: read
+      actions: read
+
+    outputs:
+      capture-count: ${{ steps.analysis.outputs.capture-count }}
+      detection-count: ${{ steps.analysis.outputs.detection-count }}
+
+    steps:
+      - name: Analyze GBS Captures
+        id: analysis
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@0d01fb9b739969f7305a7d0bd6c26743759901e2 # v1.4.0
+        with:
+          artifact-prefixes: |
+            ${{ inputs.app }}-standard-
+            ${{ inputs.app }}-chainguard-
+            ${{ needs.cleanup.result != 'skipped' && format('{0}-cleanup-', inputs.app) || '' }}
+          cicd-rules: 'true'
+          extract-connections: 'true'
+          extract-written-files: 'true'
+          extract-processes: 'true'
+          extract-dns: 'true'
+          extract-containers: 'true'
+          extract-hashes: 'true'
+
   # Frogbot lives in dedicated workflows (frogbot-scan-pull-request.yml and
   # frogbot-scan-repository.yml), NOT here. Frogbot verifies that the workflow
   # file at GITHUB_WORKFLOW_REF declares 'environment: frogbot' -- but for a
-  # reusable workflow that ref is the app caller (java-app.yml, etc.), and a
-  # caller job that uses a reusable workflow cannot set 'environment'. So the
+  # reusable workflow that ref is the app caller (java-app.yml, etc.), and
+  # a caller job that uses a reusable workflow cannot set 'environment'. So the
   # check can only pass from a standalone workflow file.
 
   summary:
-    needs: [build-and-scan, cleanup]
+    needs: [build-and-scan, analyze, cleanup]
     runs-on: ubuntu-latest
     if: always() && github.event_name == 'push'
+
     permissions:
       contents: read
 
     steps:
       - name: Build Summary
+        env:
+          BUILD_RESULT: ${{ needs.build-and-scan.result }}
+          CLEANUP_RESULT: ${{ needs.cleanup.result }}
+          ANALYSIS_RESULT: ${{ needs.analyze.result }}
+          CAPTURE_COUNT: ${{ needs.analyze.outputs.capture-count }}
+          DETECTION_COUNT: ${{ needs.analyze.outputs.detection-count }}
         run: |
           echo "Build ${{ github.run_number }} completed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Both ${{ inputs.language }} images built, pushed, and scanned successfully" >> $GITHUB_STEP_SUMMARY
-          echo "Check the scan results in the build logs above" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Result |" >> $GITHUB_STEP_SUMMARY
+          echo "| --- | --- |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build and Scan | $BUILD_RESULT |" >> $GITHUB_STEP_SUMMARY
+          echo "| Cleanup | $CLEANUP_RESULT |" >> $GITHUB_STEP_SUMMARY
+          echo "| GBS Analysis | $ANALYSIS_RESULT |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "## JFrog Developer Tools Used:" >> $GITHUB_STEP_SUMMARY
           echo "- Dependency Audit: Scanned source code for vulnerabilities" >> $GITHUB_STEP_SUMMARY
@@ -143,3 +214,7 @@ jobs:
           echo "- Frogbot: Automated security comments on pull requests" >> $GITHUB_STEP_SUMMARY
           echo "- Image Scanning: JFrog Xray scanned container images" >> $GITHUB_STEP_SUMMARY
           echo "- OIDC Authentication: Secure credential-less authentication" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## Ghost-Based Sensors" >> $GITHUB_STEP_SUMMARY
+          echo "- Captures analyzed: ${CAPTURE_COUNT:-Unavailable}" >> $GITHUB_STEP_SUMMARY
+          echo "- Detection events: ${DETECTION_COUNT:-Unavailable}" >> $GITHUB_STEP_SUMMARY
