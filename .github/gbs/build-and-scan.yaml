@@ -101,6 +101,7 @@ spec:
             - operator: NotIn
               values:
                 - '/usr/bin/sudo'
+                - '/usr/sbin/unix_chkpwd'
 
           matchArgs:
             - index: 0
