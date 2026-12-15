@@ -48,7 +48,7 @@ jobs:
         id: protect
         uses: gccloudone-aurora-collab/ghost-based-sensors/protect@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
         with:
-          policy-file: .github/gbs/build-and-scan.yaml
+          policy-file: .github/gbs/protect/build-and-scan.yaml
           fail-on-enforcement: 'true'
 
       - name: Setup JFrog CLI with OIDC
@@ -110,6 +110,7 @@ jobs:
         with:
           capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
           cicd-rules: 'true'
+          custom-rule-file: .github/gbs/analyze/build-and-scan.yaml
           report-details: 'true'
           extract-connections: 'true'
           extract-written-files: 'true'

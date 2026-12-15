@@ -1,0 +1,83 @@
+---
+# Supplemental GBS v3 Analyze rules for gccloudone/artifacts-artefacts.
+# Run with cicd-rules enabled. This file is separate from the Protect policy.
+# Reference runs (standard and chainguard), PR 47 at 5d28351
+# Python 49610580247, Node 49610580123, Java 49610580206.
+# Successful opens only. Protect reports blocked attempts separately.
+# Avoid relying on Runner.Worker ancestry for workspace file events.
+- macro: artefacts_open
+  condition: >
+    evt.type in (open, openat, openat2, creat) and evt.rawres >= 0
+
+- macro: artefacts_workspace
+  condition: >
+    fd.name startswith "/home/runner/work/artifacts-artefacts/artifacts-artefacts/"
+
+# Capture starts before actions/checkout. Only exempt its Git checkout child.
+- macro: artefacts_checkout
+  condition: >
+    proc.exepath = /usr/bin/git and proc.args startswith "checkout "
+    and proc.aexepath[1] endswith "/bin/node"
+    and proc.acmdline[1] contains "/_actions/actions/checkout/"
+
+- macro: artefacts_write
+  condition: >
+    artefacts_open and evt.is_open_write = true and artefacts_workspace
+    and not artefacts_checkout
+
+- rule: Artefacts Build Control File Write
+  desc: A process opened workflow or GBS policy files for writing outside checkout.
+  condition: >
+    artefacts_write and
+    (fd.name contains "/.github/workflows/" or fd.name contains "/.github/gbs/")
+  output: >
+    Build control file opened for writing (file=%fd.name exe=%proc.exepath pid=%proc.pid)
+  priority: CRITICAL
+  tags: [github_actions, build_integrity]
+
+- rule: Artefacts Build Input Write
+  desc: A process opened a Dockerfile, Docker ignore file or source input for writing.
+  condition: >
+    artefacts_write and
+    (fd.name regex '/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples/(java|node|python)-app/(Dockerfile[.](standard|chainguard)([.]dockerignore)?|[.]dockerignore)'
+      or fd.name endswith "/examples/python-app/app.py"
+      or fd.name endswith "/examples/node-app/app.js"
+      or fd.name regex '/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples/java-app/src/main/java/com/example/[^/]+[.]java')
+  output: >
+    Build input opened for writing (file=%fd.name exe=%proc.exepath pid=%proc.pid)
+  priority: WARNING
+  tags: [github_actions, build_integrity]
+
+# jf rt build-add-git reads repository metadata. Keep its exception read-only.
+- rule: Artefacts Unexpected Git Config Access
+  desc: A process outside Git or checkout accessed repository config, with a read exception for JFrog CLI.
+  condition: >
+    artefacts_open and fd.name = "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/config"
+    and not (proc.exepath in (/usr/bin/git, /usr/lib/git-core/git)
+      or (proc.exepath endswith "/bin/node" and proc.args contains "/_actions/actions/checkout/")
+      or (evt.is_open_write = false and proc.exepath = /opt/hostedtoolcache/jf/2.91.0/x64/jf))
+  output: >
+    Unexpected Git config access (exe=%proc.exepath pid=%proc.pid write=%evt.is_open_write)
+  priority: WARNING
+  tags: [github_actions, credentials]
+
+- rule: Artefacts Host Password Database Access
+  desc: A host process outside the expected authentication helpers opened a password database.
+  condition: >
+    artefacts_open and container.id = host
+    and fd.name in (/etc/shadow, /etc/gshadow, /etc/security/opasswd)
+    and not proc.exepath in (/usr/bin/sudo, /usr/sbin/unix_chkpwd)
+  output: >
+    Host password database opened (file=%fd.name exe=%proc.exepath pid=%proc.pid)
+  priority: CRITICAL
+  tags: [github_actions, credentials]
+
+- rule: Artefacts Host Process Data Access
+  desc: A host process opened a numeric procfs environment or memory file during capture.
+  condition: >
+    artefacts_open and container.id = host
+    and fd.name regex '/proc/[0-9]+(/task/[0-9]+)?/(environ|mem)'
+  output: >
+    Host process data opened (file=%fd.name exe=%proc.exepath pid=%proc.pid)
+  priority: WARNING
+  tags: [github_actions, procfs]
