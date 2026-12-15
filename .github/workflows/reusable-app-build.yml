@@ -37,7 +37,7 @@ jobs:
     steps:
       - name: Start GBS Capture
         id: sensor
-        uses: gccloudone-aurora-collab/ghost-based-sensors/start@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
 
       - name: Checkout code
         uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
 
       - name: Protect with GBS
         id: protect
-        uses: gccloudone-aurora-collab/ghost-based-sensors/protect@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/protect@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
         with:
           policy-file: .github/gbs/protect/build-and-scan.yaml
           fail-on-enforcement: 'true'
@@ -101,17 +101,18 @@ jobs:
       - name: Stop GBS Capture
         id: stop-sensor
         if: ${{ always() && steps.sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
 
       - name: Analyze GBS Capture
         id: analysis
         if: ${{ always() && steps.stop-sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
         with:
           capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
           cicd-rules: 'true'
           custom-rule-file: .github/gbs/analyze/build-and-scan.yaml
           report-details: 'true'
+          detection-context: 'true'
           extract-connections: 'true'
           extract-written-files: 'true'
           extract-processes: 'true'
@@ -130,7 +131,7 @@ jobs:
     steps:
       - name: Start GBS Capture
         id: sensor
-        uses: gccloudone-aurora-collab/ghost-based-sensors/start@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
 
       - name: Setup JFrog CLI with OIDC
         uses: jfrog/setup-jfrog-cli@v4
@@ -158,12 +159,12 @@ jobs:
       - name: Stop GBS Capture
         id: stop-sensor
         if: ${{ always() && steps.sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
 
       - name: Analyze GBS Capture
         id: analysis
         if: ${{ always() && steps.stop-sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@e78953fa368751d82198187b389f3963adcc2782 # v3.1.1
         with:
           capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
           cicd-rules: 'true'
