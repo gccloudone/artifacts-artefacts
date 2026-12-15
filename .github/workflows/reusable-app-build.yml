@@ -39,6 +39,13 @@ jobs:
         id: sensor
         uses: gccloudone-aurora-collab/ghost-based-sensors/start@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
 
+      - name: Protect with GBS
+        id: protect
+        uses: gccloudone-aurora-collab/ghost-based-sensors/protect@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
+        with:
+          policy-file: .github/gbs/build-and-scan.yaml
+          fail-on-enforcement: 'true'
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
