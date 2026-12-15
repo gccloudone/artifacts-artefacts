@@ -1,3 +1,4 @@
+---
 name: Reusable App Build and Security Scan
 
 # Reusable workflow shared by the java-app, node-app and python-app callers.
@@ -36,9 +37,7 @@ jobs:
     steps:
       - name: Start GBS Capture
         id: sensor
-        uses: gccloudone-aurora-collab/ghost-based-sensors/start@c8b5921e07d3f82b516c6b81a966222696e69bf3 # v2.0.0
-        with:
-          mode: analyze
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
 
       - name: Checkout code
         uses: actions/checkout@v4
@@ -95,17 +94,16 @@ jobs:
       - name: Stop GBS Capture
         id: stop-sensor
         if: ${{ always() && steps.sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@c8b5921e07d3f82b516c6b81a966222696e69bf3 # v2.0.0
-        with:
-          mode: analyze
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
 
       - name: Analyze GBS Capture
         id: analysis
         if: ${{ always() && steps.stop-sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@c8b5921e07d3f82b516c6b81a966222696e69bf3 # v2.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
         with:
           capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
           cicd-rules: 'true'
+          report-details: 'true'
           extract-connections: 'true'
           extract-written-files: 'true'
           extract-processes: 'true'
@@ -124,9 +122,7 @@ jobs:
     steps:
       - name: Start GBS Capture
         id: sensor
-        uses: gccloudone-aurora-collab/ghost-based-sensors/start@c8b5921e07d3f82b516c6b81a966222696e69bf3 # v2.0.0
-        with:
-          mode: analyze
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
 
       - name: Setup JFrog CLI with OIDC
         uses: jfrog/setup-jfrog-cli@v4
@@ -154,17 +150,16 @@ jobs:
       - name: Stop GBS Capture
         id: stop-sensor
         if: ${{ always() && steps.sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@c8b5921e07d3f82b516c6b81a966222696e69bf3 # v2.0.0
-        with:
-          mode: analyze
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
 
       - name: Analyze GBS Capture
         id: analysis
         if: ${{ always() && steps.stop-sensor.outcome == 'success' }}
-        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@c8b5921e07d3f82b516c6b81a966222696e69bf3 # v2.0.0
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@944665b643222a7bbaaff152e3150b6119a7f159 # v3.0.0
         with:
           capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
           cicd-rules: 'true'
+          report-details: 'true'
           extract-connections: 'true'
           extract-written-files: 'true'
           extract-processes: 'true'
@@ -214,5 +209,5 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "## Ghost Based Sensors" >> $GITHUB_STEP_SUMMARY
           echo "- Behavioural analysis performed within each monitored job" >> $GITHUB_STEP_SUMMARY
-          echo "- Raw captures are not uploaded as artifacts by GBS v2" >> $GITHUB_STEP_SUMMARY
+          echo "- Raw captures are not uploaded as artifacts by GBS v3" >> $GITHUB_STEP_SUMMARY
           echo "- Refer to the individual job summaries for detection results" >> $GITHUB_STEP_SUMMARY
