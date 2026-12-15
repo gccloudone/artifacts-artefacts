@@ -52,13 +52,24 @@
   priority: WARNING
   tags: [github_actions, build_integrity]
 
+# Git fetch reads repository config through the HTTP transport helper.
+# Only apply this exception inside the repository config rule.
+- macro: artefacts_git_http_config_read
+  condition: >
+    container.id = host
+    and proc.exepath = /usr/lib/git-core/git-remote-http
+    and proc.pname = git
+    and evt.is_open_read = true
+    and evt.is_open_write = false
+
 # jf rt build-add-git reads repository metadata. Keep its exception read-only.
 - rule: Artefacts Unexpected Git Config Access
-  desc: A process outside Git or checkout accessed repository config, with a read exception for JFrog CLI.
+  desc: A process outside Git or checkout accessed repository config, with read-only exceptions for the Git HTTP helper and JFrog CLI.
   condition: >
     artefacts_open and fd.name = "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/config"
     and not (proc.exepath in (/usr/bin/git, /usr/lib/git-core/git)
       or (proc.exepath endswith "/bin/node" and proc.args contains "/_actions/actions/checkout/")
+      or artefacts_git_http_config_read
       or (evt.is_open_write = false and proc.exepath = /opt/hostedtoolcache/jf/2.91.0/x64/jf))
   output: >
     Unexpected Git config access
@@ -91,3 +102,14 @@
     file=%fd.name read=%evt.is_open_read write=%evt.is_open_write)
   priority: WARNING
   tags: [github_actions, procfs]
+
+# Only ignore the scanner's temporary image-layer copy of dpkg.log.
+# Keep Falco's default rule active for host logs and other processes.
+- rule: Clear Log Activities
+  condition: >
+    and not (container.id = host and evt.type = openat
+      and proc.exepath = /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app
+      and proc.pname = jas_scanner
+      and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$')
+  override:
+    condition: append
