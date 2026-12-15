@@ -61,10 +61,11 @@ spec:
         # Restrict access to Git repository configuration.
         - label: checkout-config
           matchBinaries:
-            - operator: NotIn
+            - operator: NotPrefix
               values:
                 - '/usr/bin/git'
                 - '/usr/lib/git-core/git'
+                - '/opt/hostedtoolcache/jf/'
 
           matchArgs:
             - index: 0
@@ -94,8 +95,13 @@ spec:
             - action: Override
               argError: -13
 
-        # Prevent access to operating system password hashes.
+        # Prevent unexpected access to operating system password hashes.
         - label: password-files
+          matchBinaries:
+            - operator: NotIn
+              values:
+                - '/usr/bin/sudo'
+
           matchArgs:
             - index: 0
               operator: Equal
