@@ -1,115 +1,292 @@
 ---
-# Supplemental GBS v3 Analyze rules for gccloudone/artifacts-artefacts.
-# Run with cicd-rules enabled. This file is separate from the Protect policy.
-# Reference runs (standard and chainguard), PR 47 at 5d28351
-# Python 49610580247, Node 49610580123, Java 49610580206.
-# Successful opens only. Protect reports blocked attempts separately.
-# Avoid relying on Runner.Worker ancestry for workspace file events.
+# Supplemental GBS Analyze rules for gccloudone/artifacts-artefacts.
+#
+# Run alongside the Tetragon Protect policy.
+#
+# Protect: enforce predictable security boundaries.
+# Analyze: detect anomalous behaviour and operations not enforced.
+#
+# Network baseline: December 15, 2026.
+
+# --------------------------------------------------------------
+# Shared definitions
+# --------------------------------------------------------------
+
 - macro: artefacts_open
   condition: >
-    evt.type in (open, openat, openat2, creat) and evt.rawres >= 0
+    evt.type in (open, openat, openat2, creat)
+    and evt.rawres >= 0
 
-- macro: artefacts_workspace
+- macro: artefacts_jfrog_cli
   condition: >
-    fd.name startswith "/home/runner/work/artifacts-artefacts/artifacts-artefacts/"
+    proc.exepath startswith "/opt/hostedtoolcache/jf/"
+    and proc.exepath endswith "/x64/jf"
 
-# Capture starts before actions/checkout. Only exempt its Git checkout child.
+- macro: artefacts_jfrog_scanner
+  condition: >
+    proc.exepath startswith "/home/runner/.jfrog/dependencies/"
+
+- macro: artefacts_jfrog_process
+  condition: >
+    artefacts_jfrog_cli or artefacts_jfrog_scanner
+
 - macro: artefacts_checkout
   condition: >
-    proc.exepath = /usr/bin/git and proc.args startswith "checkout "
+    proc.exepath = /usr/bin/git
+    and proc.args startswith "checkout "
     and proc.aexepath[1] endswith "/bin/node"
     and proc.acmdline[1] contains "/_actions/actions/checkout/"
 
-- macro: artefacts_write
+- macro: artefacts_checkout_action
   condition: >
-    artefacts_open and evt.is_open_write = true and artefacts_workspace
+    proc.exepath endswith "/bin/node"
+    and proc.args contains "/_actions/actions/checkout/"
+
+- macro: artefacts_jfrog_setup_action
+  condition: >
+    proc.exepath endswith "/bin/node"
+    and proc.args contains "/_actions/jfrog/setup-jfrog-cli/"
+
+- macro: artefacts_docker_login_action
+  condition: >
+    proc.exepath endswith "/bin/node"
+    and proc.args contains "/_actions/docker/login-action/"
+
+- macro: artefacts_docker_client
+  condition: >
+    proc.exepath in (
+      /usr/bin/docker,
+      /usr/bin/dockerd,
+      /usr/libexec/docker/cli-plugins/docker-buildx
+    )
+
+# --------------------------------------------------------------
+# Network security
+# --------------------------------------------------------------
+
+- list: artefacts_dns_resolvers
+  items:
+    - "127.0.0.53"
+
+# Tetragon enforces TCP destination and port restrictions.
+#
+# UDP connect() is not evidence of data transmission.
+# Go uses UDP sockets during source address selection.
+#
+# Detect successful UDP send/write operations rather than
+# merely opening or connecting a UDP socket.
+
+- rule: Artefacts JFrog Unexpected UDP Transmission
+  desc: >
+    A JFrog executable performed a successful UDP send
+    or write outside the approved DNS resolver endpoint.
+  condition: >
+    artefacts_jfrog_process
+    and evt.type in (sendto, sendmsg, sendmmsg, write, writev)
+    and evt.rawres > 0
+    and fd.l4proto = udp
+    and fd.rip exists
+    and fd.rport exists
+    and not (
+      fd.rip in (artefacts_dns_resolvers)
+      and fd.rport = 53
+    )
+  output: >
+    JFrog unexpected UDP transmission
+    (process=%proc.name exe=%proc.exepath
+    parent=%proc.pname pid=%proc.pid
+    destination=%fd.rip port=%fd.rport
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, network_security, jfrog]
+
+# --------------------------------------------------------------
+# Build integrity
+# --------------------------------------------------------------
+
+- list: artefacts_protected_paths
+  items:
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/workflows"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/gbs"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/config"
+
+# Tetragon prevents opening protected build inputs for writing.
+# Falco detects structural modifications that can occur without
+# opening the protected file for writing.
+
+- rule: Artefacts Protected Build Path Modification
+  desc: >
+    A protected workflow, security policy, Git configuration
+    or application build path was deleted, renamed, linked
+    or had its permissions or ownership changed.
+  condition: >
+    evt.type in (
+      unlink, unlinkat, rmdir,
+      rename, renameat, renameat2,
+      link, linkat, symlink, symlinkat,
+      chmod, fchmod, fchmodat,
+      chown, fchown, lchown, fchownat
+    )
+    and evt.rawres >= 0
+    and (
+      fs.path.name pmatch (artefacts_protected_paths)
+      or fs.path.source pmatch (artefacts_protected_paths)
+      or fs.path.target pmatch (artefacts_protected_paths)
+      or (
+        evt.type in (fchmod, fchown)
+        and fd.name pmatch (artefacts_protected_paths)
+      )
+    )
     and not artefacts_checkout
-
-- rule: Artefacts Build Control File Write
-  desc: A process opened workflow or GBS policy files for writing outside checkout.
-  condition: >
-    artefacts_write and
-    (fd.name contains "/.github/workflows/" or fd.name contains "/.github/gbs/")
+    and not artefacts_checkout_action
   output: >
-    Build control file opened for writing
-    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
-    file=%fd.name read=%evt.is_open_read write=%evt.is_open_write)
+    Protected build path modified
+    (process=%proc.name exe=%proc.exepath
+    parent=%proc.pname pid=%proc.pid
+    event=%evt.type file=%fd.name
+    path=%fs.path.name source=%fs.path.source
+    target=%fs.path.target user=%user.name)
   priority: CRITICAL
+  source: syscall
   tags: [github_actions, build_integrity]
 
-- rule: Artefacts Build Input Write
-  desc: A process opened a Dockerfile, Docker ignore file or source input for writing.
-  condition: >
-    artefacts_write and
-    (fd.name regex '/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples/(java|node|python)-app/(Dockerfile[.](standard|chainguard)([.]dockerignore)?|[.]dockerignore)'
-      or fd.name endswith "/examples/python-app/app.py"
-      or fd.name endswith "/examples/node-app/app.js"
-      or fd.name regex '/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples/java-app/src/main/java/com/example/[^/]+[.]java')
-  output: >
-    Build input opened for writing
-    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
-    file=%fd.name read=%evt.is_open_read write=%evt.is_open_write)
-  priority: WARNING
-  tags: [github_actions, build_integrity]
+# --------------------------------------------------------------
+# Docker credential protection
+# --------------------------------------------------------------
 
-# Git fetch reads repository config through the HTTP transport helper.
-# Only apply this exception inside the repository config rule.
-- macro: artefacts_git_http_config_read
+# Docker authentication configuration may contain registry
+# credentials. Only known consumers are expected to read it.
+
+- rule: Artefacts Unexpected Docker Credential Read
+  desc: >
+    An unexpected executable opened Docker authentication
+    configuration for reading.
   condition: >
-    container.id = host
-    and proc.exepath = /usr/lib/git-core/git-remote-http
-    and proc.pname = git
+    artefacts_open
     and evt.is_open_read = true
-    and evt.is_open_write = false
-
-# jf rt build-add-git reads repository metadata. Keep its exception read-only.
-- rule: Artefacts Unexpected Git Config Access
-  desc: A process outside Git or checkout accessed repository config, with read-only exceptions for the Git HTTP helper and JFrog CLI.
-  condition: >
-    artefacts_open and fd.name = "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/config"
-    and not (proc.exepath in (/usr/bin/git, /usr/lib/git-core/git)
-      or (proc.exepath endswith "/bin/node" and proc.args contains "/_actions/actions/checkout/")
-      or artefacts_git_http_config_read
-      or (evt.is_open_write = false and proc.exepath = /opt/hostedtoolcache/jf/2.91.0/x64/jf))
+    and fd.name = "/home/runner/.docker/config.json"
+    and not (
+      artefacts_docker_client
+      or artefacts_jfrog_cli
+      or artefacts_jfrog_setup_action
+      or artefacts_docker_login_action
+    )
   output: >
-    Unexpected Git config access
-    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
-    file=%fd.name read=%evt.is_open_read write=%evt.is_open_write)
+    Unexpected Docker credential file read
+    (process=%proc.name exe=%proc.exepath
+    parent=%proc.pname pid=%proc.pid
+    file=%fd.name user=%user.name)
   priority: WARNING
-  tags: [github_actions, credentials]
+  source: syscall
+  tags: [github_actions, credentials, docker]
 
-- rule: Artefacts Host Password Database Access
-  desc: A host process outside the expected authentication helpers opened a password database.
+# --------------------------------------------------------------
+# JFrog scanner integrity
+# --------------------------------------------------------------
+
+# JFrog legitimately downloads and installs scanner components.
+# Other processes should not modify these executables.
+
+- macro: artefacts_jfrog_scanner_executable
   condition: >
-    artefacts_open and container.id = host
-    and fd.name in (/etc/shadow, /etc/gshadow, /etc/security/opasswd)
-    and not proc.exepath in (/usr/bin/sudo, /usr/sbin/unix_chkpwd)
+    fd.name startswith "/home/runner/.jfrog/dependencies/"
+    and (
+      fd.name endswith "/analyzerManager"
+      or fd.name endswith "/jas_scanner"
+      or fd.name endswith "/extractor_app"
+      or fd.name endswith "/indexer-app"
+      or fd.name endswith "/scanner"
+      or fd.name endswith "/tf_scanner"
+      or fd.name endswith "/applicability_scanner"
+    )
+
+- rule: Artefacts Unexpected Scanner Executable Write
+  desc: >
+    An unexpected executable opened a JFrog scanner
+    executable for writing.
+  condition: >
+    artefacts_open
+    and evt.is_open_write = true
+    and artefacts_jfrog_scanner_executable
+    and not artefacts_jfrog_cli
   output: >
-    Host password database opened
-    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
-    file=%fd.name read=%evt.is_open_read write=%evt.is_open_write)
+    Unexpected scanner executable write
+    (process=%proc.name exe=%proc.exepath
+    parent=%proc.pname pid=%proc.pid
+    file=%fd.name user=%user.name)
   priority: CRITICAL
-  tags: [github_actions, credentials]
+  source: syscall
+  tags: [github_actions, build_integrity, jfrog]
 
-- rule: Artefacts Host Process Data Access
-  desc: A host process opened a numeric procfs environment or memory file during capture.
+# Detect unexpected changes to the installed JFrog CLI.
+
+- rule: Artefacts Unexpected JFrog CLI Write
+  desc: >
+    An unexpected process opened the installed JFrog CLI
+    executable for writing.
   condition: >
-    artefacts_open and container.id = host
-    and fd.name regex '/proc/[0-9]+(/task/[0-9]+)?/(environ|mem)'
+    artefacts_open
+    and evt.is_open_write = true
+    and fd.name startswith "/opt/hostedtoolcache/jf/"
+    and fd.name endswith "/x64/jf"
+    and not artefacts_jfrog_setup_action
   output: >
-    Host process data opened
-    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
-    file=%fd.name read=%evt.is_open_read write=%evt.is_open_write)
-  priority: WARNING
-  tags: [github_actions, procfs]
+    Unexpected JFrog CLI executable write
+    (process=%proc.name exe=%proc.exepath
+    parent=%proc.pname pid=%proc.pid
+    file=%fd.name user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, build_integrity, jfrog]
 
-# Only ignore the scanner's temporary image-layer copy of dpkg.log.
-# Keep Falco's default rule active for host logs and other processes.
+# --------------------------------------------------------------
+# JFrog credential protection
+# --------------------------------------------------------------
+
+# The JFrog configuration may contain authentication material.
+# Detect unexpected consumers rather than assuming a complete
+# read-access baseline.
+
+- rule: Artefacts Unexpected JFrog Credential Read
+  desc: >
+    An unexpected executable opened the JFrog CLI
+    configuration for reading.
+  condition: >
+    artefacts_open
+    and evt.is_open_read = true
+    and fd.name = "/home/runner/.jfrog/jfrog-cli.conf.v6"
+    and not (
+      artefacts_jfrog_cli
+      or artefacts_jfrog_scanner
+      or artefacts_jfrog_setup_action
+    )
+  output: >
+    Unexpected JFrog credential file read
+    (process=%proc.name exe=%proc.exepath
+    parent=%proc.pname pid=%proc.pid
+    file=%fd.name user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials, jfrog]
+
+# --------------------------------------------------------------
+# Log integrity
+# --------------------------------------------------------------
+
+# Only ignore the scanner's temporary image-layer copy
+# of dpkg.log. Retain the default rule for host logs and
+# other processes.
+
 - rule: Clear Log Activities
   condition: >
-    and not (container.id = host and evt.type = openat
+    and not (
+      container.id = host
+      and evt.type = openat
       and proc.exepath = /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app
       and proc.pname = jas_scanner
-      and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$')
+      and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$'
+    )
   override:
     condition: append
