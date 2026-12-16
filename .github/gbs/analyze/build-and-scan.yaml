@@ -1,7 +1,8 @@
 ---
 # GBS phase 1: cumulative supplemental Falco rules.
 # Run with cicd-rules: 'true'. Capture starts before checkout.
-# These custom rules complement Protect; built-in rules may overlap intentionally.
+# These custom rules complement Protect.
+
 - macro: artefacts_open
   condition: >
     evt.type in (open, openat, openat2, creat) and evt.rawres >= 0
@@ -21,14 +22,34 @@
     proc.exepath endswith "/bin/node"
     and proc.args contains "/_actions/actions/checkout/"
 
+# Version-independent GitHub runner executable.
+- macro: artefacts_runner_worker
+  condition: >
+    proc.exepath regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+
+# Recognized JavaScript Actions using the runner-provided Node.js runtime.
+- macro: artefacts_known_node_action
+  condition: >
+    proc.exepath regex '^/opt/runner-cache/externals/node[0-9]+/bin/node$'
+    and proc.aexepath[1] regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+    and proc.args regex '^/home/runner/work/_actions/(actions/checkout|jfrog/setup-jfrog-cli|docker/login-action|gccloudone-aurora-collab/ghost-based-sensors)/[^/]+/.*$'
+
 - list: artefacts_integrity_paths
   items:
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/workflows"
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/gbs"
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples"
     - "/home/runner/work/_actions"
-    - "/home/runner/actions-runner"
     - "/opt/runner-cache/externals"
+
+# Protect runner binaries without matching writable diagnostic directories.
+- macro: artefacts_runner_binary_path
+  condition: >
+    (fs.path.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+      or fs.path.source regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+      or fs.path.target regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+      or (evt.type in (fchmod, fchown)
+        and fd.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'))
 
 - rule: Artefacts Protected Path Structural Modification
   desc: A protected path was removed, renamed, linked or had permissions changed.
@@ -40,10 +61,28 @@
     and (fs.path.name pmatch (artefacts_integrity_paths)
       or fs.path.source pmatch (artefacts_integrity_paths)
       or fs.path.target pmatch (artefacts_integrity_paths)
-      or (evt.type in (fchmod, fchown) and fd.name pmatch (artefacts_integrity_paths)))
+      or (evt.type in (fchmod, fchown)
+        and fd.name pmatch (artefacts_integrity_paths))
+      or artefacts_runner_binary_path)
     and not artefacts_checkout and not artefacts_checkout_action
   output: >
     Protected path modified path=%fs.path.name source=%fs.path.source target=%fs.path.target file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, build_integrity]
+
+# Detect runner binary writes until GBS supports dynamic runner paths
+# in the Tetragon protection policy.
+- rule: Artefacts Runner Binary Write
+  desc: A process opened a GitHub runner binary directory file for writing.
+  condition: >
+    artefacts_open and container.id = host
+    and evt.is_open_write = true
+    and fd.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+  output: >
+    Runner binary opened for writing file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
     event=%evt.type user=%user.name)
   priority: CRITICAL
@@ -79,14 +118,16 @@
   tags: [github_actions, build_integrity]
 
 - rule: Artefacts Workflow Command File Write
-  desc: A host process opened a runner workflow command file for writing. Legitimate writes are expected; review the writer.
+  desc: An unexpected host process opened a runner workflow command file for writing.
   condition: >
     artefacts_open and container.id = host and evt.is_open_write = true
     and fd.name startswith "/home/runner/work/_temp/_runner_file_commands/"
     and (fd.name contains "/set_env_" or fd.name contains "/add_path_"
       or fd.name contains "/set_output_" or fd.name contains "/save_state_")
+    and not artefacts_runner_worker
+    and not artefacts_known_node_action
   output: >
-    Workflow command file write file=%fd.name
+    Unexpected workflow command file write file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
     event=%evt.type user=%user.name)
   priority: NOTICE
@@ -127,7 +168,7 @@
   tags: [github_actions, sensor_integrity]
 
 - rule: Artefacts Cross Process Memory Operation
-  desc: A host process performed a successful cross-process memory or ptrace operation; review legitimate debugging tools.
+  desc: A host process performed a successful cross-process memory or ptrace operation.
   condition: >
     container.id = host and evt.type in (ptrace, process_vm_readv, process_vm_writev)
     and evt.rawres >= 0
