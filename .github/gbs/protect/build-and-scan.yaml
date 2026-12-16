@@ -1,87 +1,98 @@
 ---
-# GBS phase 1: cumulative host enforcement; activate after checkout.
-# No JFrog-specific network allowlist. GBS injects worker/namespace scope.
+# GBS phase 1: cumulative host enforcement.
+# Activate after checkout.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
+
 metadata:
   name: protect-app-build
+
 spec:
   kprobes:
-  - call: security_file_open
-    syscall: false
-    args:
-    - index: 0
-      type: file
-    - index: 0
-      type: uint32
-      resolve: f_flags
-    selectors:
-    - label: build-runner-integrity
-    matchArgs:
-      - index: 0
-        operator: Prefix
-        values:
-          - '$GITHUB_WORKSPACE/.github/workflows/'
-          - '$GITHUB_WORKSPACE/.github/gbs/'
-          - '$GITHUB_WORKSPACE/examples/'
-          - '/home/runner/work/_actions/'
-          - '/home/runner/actions-runner/cached/2.338.2/bin/'
-          - '/opt/runner-cache/externals/'
-      - args: [1]
-        operator: Mask
-        values: ['1', '2', '512']
-        operator: Mask
-        values:
-        - '1'
-        - '2'
-        - '512'
-      matchActions:
-      - action: Override
-        argError: -13
-    - label: git-config-access
-      matchBinaries:
-      - operator: NotIn
-        values:
-        - /usr/bin/git
-        - /usr/lib/git-core/git
-        - /usr/lib/git-core/git-remote-http
-        - /usr/lib/git-core/git-remote-https
-        - /opt/hostedtoolcache/jf/2.91.0/x64/jf
-      matchArgs:
-      - index: 0
-        operator: Equal
-        values:
-        - $GITHUB_WORKSPACE/.git/config
-      matchActions:
-      - action: Override
-        argError: -13
-    - label: process-data
-      matchArgs:
-      - index: 0
-        operator: Prefix
-        values:
-        - /proc/
-      - index: 0
-        operator: Postfix
-        values:
-        - /environ
-        - /mem
-      matchActions:
-      - action: Override
-        argError: -13
-    - label: password-files
-      matchBinaries:
-      - operator: NotIn
-        values:
-        - /usr/bin/sudo
-        - /usr/sbin/unix_chkpwd
-      matchArgs:
-      - index: 0
-        operator: Equal
-        values:
-        - /etc/shadow
-        - /etc/gshadow
-        - /etc/security/opasswd
-      matchActions:
-      - action: Override
-        argError: -13
+    - call: security_file_open
+      syscall: false
+
+      args:
+        - index: 0
+          type: file
+
+        - index: 0
+          type: uint32
+          resolve: f_flags
+
+      selectors:
+        - label: build-runner-integrity
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '$GITHUB_WORKSPACE/.github/workflows/'
+                - '$GITHUB_WORKSPACE/.github/gbs/'
+                - '$GITHUB_WORKSPACE/examples/'
+                - '/home/runner/work/_actions/'
+                - '/home/runner/actions-runner/cached/2.338.2/bin/'
+                - '/opt/runner-cache/externals/'
+
+            - args: [1]
+              operator: Mask
+              values: ['1', '2', '512']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: git-config-access
+          matchBinaries:
+            - operator: NotIn
+              values:
+                - '/usr/bin/git'
+                - '/usr/lib/git-core/git'
+                - '/usr/lib/git-core/git-remote-http'
+                - '/usr/lib/git-core/git-remote-https'
+                - '/opt/hostedtoolcache/jf/2.91.0/x64/jf'
+
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '$GITHUB_WORKSPACE/.git/config'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: process-data
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/proc/'
+
+            - index: 0
+              operator: Postfix
+              values:
+                - '/environ'
+                - '/mem'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: password-files
+          matchBinaries:
+            - operator: NotIn
+              values:
+                - '/usr/bin/sudo'
+                - '/usr/sbin/unix_chkpwd'
+
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '/etc/shadow'
+                - '/etc/gshadow'
+                - '/etc/security/opasswd'
+
+          matchActions:
+            - action: Override
+              argError: -13
