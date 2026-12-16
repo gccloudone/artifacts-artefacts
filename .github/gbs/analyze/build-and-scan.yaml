@@ -1,5 +1,5 @@
 ---
-# GBS phase 3: cumulative supplemental Falco rules.
+# GBS phase 3: cumulative supplemental Falco rules (tuned after first run).
 # Run with cicd-rules: 'true'. Capture starts before checkout.
 # These custom rules complement Protect.
 
@@ -82,12 +82,16 @@
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/Pipfile.lock"
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/gradle.lockfile"
 
+# For symlink/symlinkat, fs.path.source is the link being created.
+# fs.path.target is the referenced path, not a modified file.
+# Check the target for other operations only.
 # Protect runner binaries without matching writable diagnostic directories.
 - macro: artefacts_runner_binary_path
   condition: >
     (fs.path.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
       or fs.path.source regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
-      or fs.path.target regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+      or (not evt.type in (symlink, symlinkat)
+        and fs.path.target regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$')
       or (evt.type in (fchmod, fchown)
         and fd.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'))
 
@@ -100,19 +104,21 @@
     and evt.rawres >= 0
     and (fs.path.name pmatch (artefacts_integrity_paths)
       or fs.path.source pmatch (artefacts_integrity_paths)
-      or fs.path.target pmatch (artefacts_integrity_paths)
+      or (not evt.type in (symlink, symlinkat)
+        and fs.path.target pmatch (artefacts_integrity_paths))
       or (evt.type in (fchmod, fchown)
         and fd.name pmatch (artefacts_integrity_paths))
       or artefacts_runner_binary_path
       or (container.id = host and (
         fs.path.name pmatch (artefacts_phase3_host_integrity_paths)
         or fs.path.source pmatch (artefacts_phase3_host_integrity_paths)
-        or fs.path.target pmatch (artefacts_phase3_host_integrity_paths)
+        or (not evt.type in (symlink, symlinkat)
+          and fs.path.target pmatch (artefacts_phase3_host_integrity_paths))
         or (evt.type in (fchmod, fchown)
           and fd.name pmatch (artefacts_phase3_host_integrity_paths)))))
     and not artefacts_checkout and not artefacts_checkout_action
   output: >
-    Protected path modified path=%fs.path.name source=%fs.path.source target=%fs.path.target file=%fd.name
+    Protected path modified path=%fs.path.name source=%fs.path.source target=%fs.path.target source_raw=%fs.path.sourceraw target_raw=%fs.path.targetraw file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
     event=%evt.type user=%user.name)
   priority: CRITICAL
@@ -166,6 +172,17 @@
   source: syscall
   tags: [github_actions, build_integrity]
 
+# Only ENV/OUTPUT files for direct bash helpers of known runner Actions.
+# Require the runner-provided Node runtime and Runner.Worker ancestry.
+# Do not exempt PATH, STATE, arbitrary bash steps or unknown Actions.
+- macro: artefacts_known_action_shell_env_output
+  condition: >
+    proc.exepath = /usr/bin/bash
+    and proc.aexepath[1] regex '^/opt/runner-cache/externals/node[0-9]+/bin/node$'
+    and proc.aexepath[2] regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+    and proc.acmdline[1] regex '(^| )/home/runner/work/_actions/(actions/checkout|jfrog/setup-jfrog-cli|docker/login-action|gccloudone-aurora-collab/ghost-based-sensors)/[^/]+/[^ ]+( |$)'
+    and fd.name regex '^/home/runner/work/_temp/_runner_file_commands/(set_env|set_output)_[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$'
+
 - rule: Artefacts Workflow Command File Write
   desc: An unexpected host process opened a runner workflow command file for writing.
   condition: >
@@ -175,6 +192,7 @@
       or fd.name contains "/set_output_" or fd.name contains "/save_state_")
     and not artefacts_runner_worker
     and not artefacts_known_node_action
+    and not artefacts_known_action_shell_env_output
   output: >
     Unexpected workflow command file write file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
@@ -292,6 +310,18 @@
 
 # Inventory potential credential readers before defining an allowlist.
 # Legitimate package tools can trigger this rule.
+# Scanner reads the bundled npm configuration from an unpacked image layer.
+# No exemption for workspace, runner-home or other image credential files.
+- macro: artefacts_scanner_image_npmrc_read
+  condition: >
+    container.id = host and evt.type = openat
+    and evt.is_open_read = true and evt.is_open_write = false
+    and proc.pname = jas_scanner
+    and proc.exepath in (
+      /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app,
+      /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/jas_scanner)
+    and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/usr/local/lib/node_modules/npm/[.]npmrc$'
+
 - rule: Artefacts Package And Git Credential File Access
   desc: A host process opened a potential package manager or Git credential file for reading.
   condition: >
@@ -302,6 +332,7 @@
       or fd.name endswith "/.m2/settings.xml"
       or fd.name endswith "/.terraform.d/credentials.tfrc.json"
       or fd.name endswith "/pip.conf")
+    and not artefacts_scanner_image_npmrc_read
   output: >
     Potential package or Git credential read file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
