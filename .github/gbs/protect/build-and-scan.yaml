@@ -17,18 +17,19 @@ spec:
       resolve: f_flags
     selectors:
     - label: build-runner-integrity
-      matchArgs:
+    matchArgs:
       - index: 0
         operator: Prefix
         values:
-        - $GITHUB_WORKSPACE/.github/workflows/
-        - $GITHUB_WORKSPACE/.github/gbs/
-        - $GITHUB_WORKSPACE/examples/
-        - /home/runner/work/_actions/
-        - /home/runner/actions-runner/
-        - /opt/runner-cache/externals/
-      - args:
-        - 1
+          - '$GITHUB_WORKSPACE/.github/workflows/'
+          - '$GITHUB_WORKSPACE/.github/gbs/'
+          - '$GITHUB_WORKSPACE/examples/'
+          - '/home/runner/work/_actions/'
+          - '/home/runner/actions-runner/cached/2.338.2/bin/'
+          - '/opt/runner-cache/externals/'
+      - args: [1]
+        operator: Mask
+        values: ['1', '2', '512']
         operator: Mask
         values:
         - '1'
