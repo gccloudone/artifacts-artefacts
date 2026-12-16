@@ -1,3 +1,4 @@
+---
 name: Reusable App Build and Security Scan
 
 # Reusable workflow shared by the java-app, node-app and python-app callers.
@@ -17,6 +18,7 @@ on:
 
 env:
   REGISTRY: artifacts-artefacts.devops.cloud-nuage.canada.ca
+  JFROG_CLI_AVOID_NEW_VERSION_WARNING: "true"
 
 jobs:
   build-and-scan:
@@ -29,12 +31,26 @@ jobs:
     env:
       IMAGE_NAME: ssc-aurora-docker-local/${{ inputs.app }}
     strategy:
+      fail-fast: false
       matrix:
         dockerfile: [standard, chainguard]
 
     steps:
+      - name: Start GBS Capture
+        id: sensor
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Protect with GBS
+        id: protect
+        uses: gccloudone-aurora-collab/ghost-based-sensors/protect@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+        with:
+          policy-file: .github/gbs/protect/build-and-scan.yaml
+          fail-on-enforcement: 'true'
 
       - name: Setup JFrog CLI with OIDC
         uses: jfrog/setup-jfrog-cli@v4
@@ -42,7 +58,6 @@ jobs:
         env:
           JF_URL: https://${{ env.REGISTRY }}
           JF_PROJECT: ssc-aurora
-          JFROG_CLI_AVOID_NEW_VERSION_WARNING: "true"
         with:
           oidc-provider-name: github-oidc
           version: 2.91.0
@@ -83,6 +98,28 @@ jobs:
           echo "Scanning ${{ matrix.dockerfile }} image..."
           jf docker scan $IMAGE_TAG --project=ssc-aurora
 
+      - name: Stop GBS Capture
+        id: stop-sensor
+        if: ${{ always() && steps.sensor.outcome == 'success' }}
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+
+      - name: Analyze GBS Capture
+        id: analysis
+        if: ${{ always() && steps.stop-sensor.outcome == 'success' }}
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+        with:
+          capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
+          cicd-rules: 'true'
+          custom-rule-file: .github/gbs/analyze/build-and-scan.yaml
+          report-details: 'true'
+          detection-context: 'true'
+          extract-connections: 'true'
+          extract-written-files: 'true'
+          extract-processes: 'true'
+          extract-dns: 'true'
+          extract-containers: 'true'
+          extract-hashes: 'true'
+
   cleanup:
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
@@ -92,13 +129,16 @@ jobs:
       contents: read
 
     steps:
+      - name: Start GBS Capture
+        id: sensor
+        uses: gccloudone-aurora-collab/ghost-based-sensors/start@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+
       - name: Setup JFrog CLI with OIDC
         uses: jfrog/setup-jfrog-cli@v4
         id: setup-jfrog-cli
         env:
           JF_URL: https://${{ env.REGISTRY }}
           JF_PROJECT: ssc-aurora
-          JFROG_CLI_AVOID_NEW_VERSION_WARNING: "true"
         with:
           oidc-provider-name: github-oidc
           version: 2.91.0
@@ -114,6 +154,26 @@ jobs:
           echo "Found $CLEANUP_COUNT old images that could be cleaned up"
           echo "Cleanup saves storage costs and improves performance"
           echo "Run 'jf rt delete \"repo/*\" --older-than=30d' to clean manually"
+
+      - name: Stop GBS Capture
+        id: stop-sensor
+        if: ${{ always() && steps.sensor.outcome == 'success' }}
+        uses: gccloudone-aurora-collab/ghost-based-sensors/stop@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+
+      - name: Analyze GBS Capture
+        id: analysis
+        if: ${{ always() && steps.stop-sensor.outcome == 'success' }}
+        uses: gccloudone-aurora-collab/ghost-based-sensors/analyze@9753c49f36ddd27b8a383e701127bd1a08cd1383 # v3.2.1
+        with:
+          capture-image-ref: ${{ steps.sensor.outputs.capture-image-ref }}
+          cicd-rules: 'true'
+          report-details: 'true'
+          extract-connections: 'true'
+          extract-written-files: 'true'
+          extract-processes: 'true'
+          extract-dns: 'true'
+          extract-containers: 'true'
+          extract-hashes: 'true'
 
   # Frogbot lives in dedicated workflows (frogbot-scan-pull-request.yml and
   # frogbot-scan-repository.yml), NOT here. Frogbot verifies that the workflow
@@ -131,10 +191,21 @@ jobs:
 
     steps:
       - name: Build Summary
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          BUILD_RESULT: ${{ needs.build-and-scan.result }}
+          CLEANUP_RESULT: ${{ needs.cleanup.result }}
         run: |
-          echo "Build ${{ github.run_number }} completed" >> $GITHUB_STEP_SUMMARY
+          echo "Build $GITHUB_RUN_NUMBER completed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Both ${{ inputs.language }} images built, pushed, and scanned successfully" >> $GITHUB_STEP_SUMMARY
+
+          if [[ "$BUILD_RESULT" == "success" ]]; then
+            echo "Both $LANGUAGE images built, pushed, and scanned successfully" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Build and scan result: $BUILD_RESULT" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          echo "Cleanup result: $CLEANUP_RESULT" >> $GITHUB_STEP_SUMMARY
           echo "Check the scan results in the build logs above" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "## JFrog Developer Tools Used:" >> $GITHUB_STEP_SUMMARY
@@ -143,3 +214,8 @@ jobs:
           echo "- Frogbot: Automated security comments on pull requests" >> $GITHUB_STEP_SUMMARY
           echo "- Image Scanning: JFrog Xray scanned container images" >> $GITHUB_STEP_SUMMARY
           echo "- OIDC Authentication: Secure credential-less authentication" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## Ghost Based Sensors" >> $GITHUB_STEP_SUMMARY
+          echo "- Behavioural analysis performed within each monitored job" >> $GITHUB_STEP_SUMMARY
+          echo "- Raw captures are not uploaded as artifacts by GBS v3" >> $GITHUB_STEP_SUMMARY
+          echo "- Refer to the individual job summaries for detection results" >> $GITHUB_STEP_SUMMARY

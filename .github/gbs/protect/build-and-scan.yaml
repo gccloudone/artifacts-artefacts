@@ -1,0 +1,281 @@
+---
+# GBS phase 4: cumulative host enforcement.
+# Activate after checkout.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+
+metadata:
+  name: protect-app-build
+
+spec:
+  kprobes:
+    - call: security_file_open
+      syscall: false
+
+      args:
+        - index: 0
+          type: file
+
+        - index: 0
+          type: uint32
+          resolve: f_flags
+
+      selectors:
+        - label: build-runner-integrity
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '$GITHUB_WORKSPACE/.github/workflows/'
+                - '$GITHUB_WORKSPACE/.github/gbs/'
+                - '$GITHUB_WORKSPACE/examples/'
+                - '/home/runner/work/_actions/'
+                - '/home/runner/actions-runner/cached/2.338.2/bin/'
+                - '/opt/runner-cache/externals/'
+
+            - args: [1]
+              operator: Mask
+              values: ['1', '2', '512']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: git-config-access
+          matchBinaries:
+            - operator: NotIn
+              values:
+                - '/usr/bin/git'
+                - '/usr/lib/git-core/git'
+                - '/usr/lib/git-core/git-remote-http'
+                - '/usr/lib/git-core/git-remote-https'
+                - '/opt/hostedtoolcache/jf/2.91.0/x64/jf'
+
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '$GITHUB_WORKSPACE/.git/config'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: process-data
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/proc/'
+
+            - index: 0
+              operator: Postfix
+              values:
+                - '/environ'
+                - '/mem'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: password-files
+          matchBinaries:
+            - operator: NotIn
+              values:
+                - '/usr/bin/sudo'
+                - '/usr/sbin/unix_chkpwd'
+
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '/etc/shadow'
+                - '/etc/gshadow'
+                - '/etc/security/opasswd'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        # Phase 2: deny access to credential stores not needed by this job.
+        # GitHub OIDC and registry authentication remain unchanged.
+        - label: unused-cloud-credential-paths
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/home/runner/.aws/'
+                - '/home/runner/.azure/'
+                - '/home/runner/.config/gcloud/'
+                - '/home/runner/.kube/'
+                - '/home/runner/.ssh/'
+                - '/home/runner/.config/gh/'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+    # Deny direct connections to known cloud instance metadata addresses.
+    # GBS applies its existing worker-descendant and namespace scope.
+    - call: security_socket_connect
+      syscall: false
+
+      args:
+        - index: 1
+          type: sockaddr
+
+      selectors:
+        - label: cloud-metadata-connect
+          matchArgs:
+            - index: 1
+              operator: SAddr
+              values:
+                - '169.254.169.254/32'
+                - 'fd00:ec2::254/128'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        # Phase 4: disallow direct port-80 connections by Git HTTP helpers.
+        # Do not pin GitHub addresses or interfere with DNS port 53.
+        # sockaddr SPort matches the supplied peer port at this hook.
+        - label: git-cleartext-port
+          matchBinaries:
+            - operator: In
+              values:
+                - '/usr/lib/git-core/git-remote-http'
+                - '/usr/lib/git-core/git-remote-https'
+
+          matchArgs:
+            - index: 1
+              operator: Family
+              values: [AF_INET, AF_INET6]
+
+            - index: 1
+              operator: SPort
+              values: ['80']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+    # Phase 3: block write permission checks on sensitive host files.
+    # Keep the five existing file-open selectors unchanged.
+    # MAY_WRITE = 2; MAY_APPEND = 8. Read access is unaffected.
+    # This hook does not cover all open-time truncation or path changes.
+    - call: security_file_permission
+      syscall: false
+
+      args:
+        - index: 0
+          type: file
+
+        - index: 1
+          type: int
+
+      selectors:
+        - label: trust-and-system-config-dirs
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/etc/ssl/certs/'
+                - '/usr/local/share/ca-certificates/'
+                - '/usr/share/ca-certificates/'
+                - '/etc/pki/'
+                - '/etc/sudoers.d/'
+                - '/etc/ld.so.conf.d/'
+                - '/etc/systemd/system/'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: system-executable-dirs
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/usr/bin/'
+                - '/usr/sbin/'
+                - '/usr/local/bin/'
+                - '/usr/local/sbin/'
+                - '/bin/'
+                - '/sbin/'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: package-repositories-and-git-hooks
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/etc/apt/sources.list.d/'
+                - '/etc/apt/apt.conf.d/'
+                - '/etc/apt/keyrings/'
+                - '/etc/yum.repos.d/'
+                - '/etc/dnf/repos.d/'
+                - '/etc/apk/keys/'
+                - '$GITHUB_WORKSPACE/.git/hooks/'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: sensitive-system-config-files
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '/etc/ca-certificates.conf'
+                - '/etc/sudoers'
+                - '/etc/ld.so.preload'
+                - '/etc/ld.so.conf'
+                - '/etc/apt/sources.list'
+                - '/etc/apk/repositories'
+                - '/etc/dnf/dnf.conf'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: root-dependency-lockfiles
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '$GITHUB_WORKSPACE/package-lock.json'
+                - '$GITHUB_WORKSPACE/npm-shrinkwrap.json'
+                - '$GITHUB_WORKSPACE/pnpm-lock.yaml'
+                - '$GITHUB_WORKSPACE/yarn.lock'
+                - '$GITHUB_WORKSPACE/uv.lock'
+                - '$GITHUB_WORKSPACE/poetry.lock'
+                - '$GITHUB_WORKSPACE/Pipfile.lock'
+                - '$GITHUB_WORKSPACE/gradle.lockfile'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13

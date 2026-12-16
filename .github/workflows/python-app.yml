@@ -23,6 +23,7 @@ jobs:
       contents: read
       security-events: write
       pull-requests: write
+      actions: read
     with:
       app: python-app
       language: Python

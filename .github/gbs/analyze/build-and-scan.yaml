@@ -1,0 +1,538 @@
+---
+# GBS phase 4: cumulative supplemental Falco rules.
+# Run with cicd-rules: 'true'. Capture starts before checkout.
+# These custom rules complement Protect.
+
+- macro: artefacts_open
+  condition: >
+    evt.type in (open, openat, openat2, creat) and evt.rawres >= 0
+
+- macro: artefacts_exec
+  condition: >
+    evt.type in (execve, execveat) and evt.rawres = 0
+
+- macro: artefacts_checkout
+  condition: >
+    proc.exepath = /usr/bin/git and proc.args startswith "checkout "
+    and proc.aexepath[1] endswith "/bin/node"
+    and proc.acmdline[1] contains "/_actions/actions/checkout/"
+
+- macro: artefacts_checkout_action
+  condition: >
+    proc.exepath endswith "/bin/node"
+    and proc.args contains "/_actions/actions/checkout/"
+
+# Version-independent GitHub runner executable.
+- macro: artefacts_runner_worker
+  condition: >
+    proc.exepath regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+
+# Recognized JavaScript Actions using the runner-provided Node.js runtime.
+- macro: artefacts_known_node_action
+  condition: >
+    proc.exepath regex '^/opt/runner-cache/externals/node[0-9]+/bin/node$'
+    and proc.aexepath[1] regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+    and proc.args regex '^/home/runner/work/_actions/(actions/checkout|jfrog/setup-jfrog-cli|docker/login-action|gccloudone-aurora-collab/ghost-based-sensors)/[^/]+/.*$'
+
+- list: artefacts_integrity_paths
+  items:
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/workflows"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/gbs"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples"
+    - "/home/runner/work/_actions"
+    - "/opt/runner-cache/externals"
+
+# Phase 3: host paths protected by the write-permission hook.
+# Reuse this list for successful structural operations and write opens.
+- list: artefacts_phase3_host_integrity_paths
+  items:
+    - "/etc/ssl/certs"
+    - "/usr/local/share/ca-certificates"
+    - "/usr/share/ca-certificates"
+    - "/etc/pki"
+    - "/etc/sudoers.d"
+    - "/etc/ld.so.conf.d"
+    - "/etc/systemd/system"
+    - "/usr/bin"
+    - "/usr/sbin"
+    - "/usr/local/bin"
+    - "/usr/local/sbin"
+    - "/bin"
+    - "/sbin"
+    - "/etc/apt/sources.list.d"
+    - "/etc/apt/apt.conf.d"
+    - "/etc/apt/keyrings"
+    - "/etc/yum.repos.d"
+    - "/etc/dnf/repos.d"
+    - "/etc/apk/keys"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/hooks"
+    - "/etc/ca-certificates.conf"
+    - "/etc/sudoers"
+    - "/etc/ld.so.preload"
+    - "/etc/ld.so.conf"
+    - "/etc/apt/sources.list"
+    - "/etc/apk/repositories"
+    - "/etc/dnf/dnf.conf"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/package-lock.json"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/npm-shrinkwrap.json"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/pnpm-lock.yaml"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/yarn.lock"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/uv.lock"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/poetry.lock"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/Pipfile.lock"
+    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/gradle.lockfile"
+
+# For symlink/symlinkat, fs.path.source is the link being created.
+# fs.path.target is the referenced path, not a modified file.
+# Check the target for other operations only.
+# Protect runner binaries without matching writable diagnostic directories.
+- macro: artefacts_runner_binary_path
+  condition: >
+    (fs.path.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+      or fs.path.source regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+      or (not evt.type in (symlink, symlinkat)
+        and fs.path.target regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$')
+      or (evt.type in (fchmod, fchown)
+        and fd.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'))
+
+- rule: Artefacts Protected Path Structural Modification
+  desc: A protected path was removed, renamed, linked or had permissions changed.
+  condition: >
+    evt.type in (unlink, unlinkat, rmdir, rename, renameat, renameat2,
+      link, linkat, symlink, symlinkat, chmod, fchmod, fchmodat,
+      chown, fchown, lchown, fchownat)
+    and evt.rawres >= 0
+    and (fs.path.name pmatch (artefacts_integrity_paths)
+      or fs.path.source pmatch (artefacts_integrity_paths)
+      or (not evt.type in (symlink, symlinkat)
+        and fs.path.target pmatch (artefacts_integrity_paths))
+      or (evt.type in (fchmod, fchown)
+        and fd.name pmatch (artefacts_integrity_paths))
+      or artefacts_runner_binary_path
+      or (container.id = host and (
+        fs.path.name pmatch (artefacts_phase3_host_integrity_paths)
+        or fs.path.source pmatch (artefacts_phase3_host_integrity_paths)
+        or (not evt.type in (symlink, symlinkat)
+          and fs.path.target pmatch (artefacts_phase3_host_integrity_paths))
+        or (evt.type in (fchmod, fchown)
+          and fd.name pmatch (artefacts_phase3_host_integrity_paths)))))
+    and not artefacts_checkout and not artefacts_checkout_action
+  output: >
+    Protected path modified path=%fs.path.name source=%fs.path.source target=%fs.path.target source_raw=%fs.path.sourceraw target_raw=%fs.path.targetraw file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, build_integrity]
+
+# Detect runner binary writes until GBS supports dynamic runner paths
+# in the Tetragon protection policy.
+- rule: Artefacts Runner Binary Write
+  desc: A process opened a GitHub runner binary directory file for writing.
+  condition: >
+    artefacts_open and container.id = host
+    and evt.is_open_write = true
+    and fd.name regex '^/home/runner/actions-runner/(cached/[^/]+/)?(bin|externals)(/.*)?$'
+  output: >
+    Runner binary opened for writing file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, build_integrity]
+
+# Write-open detection complements security_file_permission: an open may
+# truncate/create a file before a subsequent write is checked.
+- rule: Artefacts Sensitive System Configuration Write
+  desc: A host process opened a protected system, package configuration or root dependency lockfile for writing.
+  condition: >
+    artefacts_open and container.id = host and evt.is_open_write = true
+    and fd.name pmatch (artefacts_phase3_host_integrity_paths)
+    and not fd.name startswith "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/hooks/"
+    and not artefacts_checkout and not artefacts_checkout_action
+  output: >
+    Sensitive system or dependency configuration opened for writing file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, build_integrity]
+
+- rule: Artefacts Unexpected Git Hook Write
+  desc: A process opened a repository Git hook for writing.
+  condition: >
+    artefacts_open and evt.is_open_write = true
+    and fd.name startswith "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/hooks/"
+    and not (artefacts_checkout_action or proc.exepath in (/usr/bin/git, /usr/lib/git-core/git))
+  output: >
+    Unexpected Git hook write file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, build_integrity]
+
+# ENV/OUTPUT writes by direct Bash helpers of known Actions, or by the
+# observed runner-owned Node MainThread when replay lacks ancestry details.
+# The fallback trusts the immediate runtime, not the identity of an Action.
+# PATH/STATE writes and other Bash invocations are not exempted by this macro.
+- macro: artefacts_known_action_shell_env_output
+  condition: >
+    proc.exepath = /usr/bin/bash
+    and user.name = runner
+    and evt.type = openat
+    and proc.aexepath[1] regex '^/opt/runner-cache/externals/node[0-9]+/bin/node$'
+    and ((proc.aexepath[2] regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+      and proc.acmdline[1] regex '(^| )/home/runner/work/_actions/(actions/checkout|jfrog/setup-jfrog-cli|docker/login-action|gccloudone-aurora-collab/ghost-based-sensors)/[^/]+/[^ ]+( |$)')
+      or proc.pname = MainThread)
+    and fd.name regex '^/home/runner/work/_temp/_runner_file_commands/(set_env|set_output)_[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$'
+
+- rule: Artefacts Workflow Command File Write
+  desc: An unexpected host process opened a runner workflow command file for writing.
+  condition: >
+    artefacts_open and container.id = host and evt.is_open_write = true
+    and fd.name startswith "/home/runner/work/_temp/_runner_file_commands/"
+    and (fd.name contains "/set_env_" or fd.name contains "/add_path_"
+      or fd.name contains "/set_output_" or fd.name contains "/save_state_")
+    and not artefacts_runner_worker
+    and not artefacts_known_node_action
+    and not artefacts_known_action_shell_env_output
+  output: >
+    Unexpected workflow command file write file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    parent_exe=%proc.aexepath[1] grandparent_exe=%proc.aexepath[2]
+    open_read=%evt.is_open_read open_write=%evt.is_open_write
+    event=%evt.type user=%user.name)
+  priority: NOTICE
+  source: syscall
+  tags: [github_actions, workflow_integrity]
+
+- rule: Artefacts Security Tool Control Command
+  desc: A host process executed a command that can alter kernel monitoring or security configuration.
+  condition: >
+    artefacts_exec and container.id = host
+    and (proc.name in (bpftool, rmmod, insmod)
+      or (proc.name = modprobe and proc.args startswith "-r ")
+      or (proc.name = sysctl and proc.args startswith "-w "))
+  output: >
+    Security tool control command executed
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, sensor_integrity]
+
+- rule: Artefacts Unexpected Recording File Access
+  desc: A host process opened the private GBS recording outside recognizable lifecycle tooling.
+  condition: >
+    artefacts_open and container.id = host
+    and fd.name regex '^/home/runner/work/_temp/gbs[.][A-Za-z0-9]{12}/(capture[.]scap|evidence[.]jsonl)$'
+    and not (proc.exepath in (/usr/bin/install, /usr/bin/coreutils)
+      and proc.acmdline contains "/_actions/gccloudone-aurora-collab/ghost-based-sensors/")
+    and not (proc.exepath startswith "/usr/bin/python"
+      and proc.args contains "/_actions/gccloudone-aurora-collab/ghost-based-sensors/"
+      and proc.args contains "/common/evidence.py")
+  output: >
+    Unexpected private recording file access file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, sensor_integrity]
+
+- rule: Artefacts Cross Process Memory Operation
+  desc: A host process performed a successful cross-process memory or ptrace operation.
+  condition: >
+    container.id = host and evt.type in (ptrace, process_vm_readv, process_vm_writev)
+    and evt.rawres >= 0
+  output: >
+    Cross process memory operation
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials]
+
+# Existing scanner exception: a temporary unpacked image layer, not a host log.
+- rule: Clear Log Activities
+  condition: >
+    and not (container.id = host and evt.type = openat
+      and proc.exepath = /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app
+      and proc.pname = jas_scanner
+      and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$')
+  override:
+    condition: append
+
+# --------------------------------------------------------------
+# Phase 2: credential isolation
+# --------------------------------------------------------------
+
+# Keep legitimate registry clients working. These are detection
+# exceptions only, not additional Tetragon permissions.
+- macro: artefacts_docker_client
+  condition: >
+    proc.exepath in (/usr/bin/docker, /usr/bin/dockerd,
+      /usr/libexec/docker/cli-plugins/docker-buildx)
+
+- macro: artefacts_registry_client
+  condition: >
+    artefacts_docker_client
+    or (proc.exepath startswith "/opt/hostedtoolcache/jf/"
+      and proc.exepath endswith "/x64/jf")
+    or (artefacts_known_node_action
+      and (proc.args contains "/_actions/docker/login-action/"
+        or proc.args contains "/_actions/jfrog/setup-jfrog-cli/"))
+
+- rule: Artefacts Unexpected Docker Credential Read
+  desc: An unexpected host executable opened Docker registry authentication configuration for reading.
+  condition: >
+    artefacts_open and container.id = host
+    and evt.is_open_read = true
+    and fd.name = "/home/runner/.docker/config.json"
+    and not artefacts_registry_client
+  output: >
+    Unexpected Docker credential read file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials, docker]
+
+- rule: Artefacts Unexpected Docker Socket Connection
+  desc: An unexpected host executable initiated a connection to the Docker Unix socket.
+  condition: >
+    evt.type = connect and (evt.rawres >= 0 or evt.rawres = -115)
+    and container.id = host and fd.type = unix
+    and (fd.name contains "/var/run/docker.sock"
+      or fd.name contains "/run/docker.sock")
+    and not artefacts_registry_client
+  output: >
+    Unexpected Docker socket connection socket=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials, docker]
+
+# Inventory potential credential readers before defining an allowlist.
+# Legitimate package tools can trigger this rule.
+# Scanner reads the bundled npm configuration from an unpacked image layer.
+# No exemption for workspace, runner-home or other image credential files.
+# This is a credential-read rule: allow the specific image npmrc read
+# even when opened read/write, without granting a general write exception.
+- macro: artefacts_scanner_image_npmrc_read
+  condition: >
+    container.id = host and evt.type = openat
+    and evt.is_open_read = true
+    and user.name = runner
+    and proc.pname = jas_scanner
+    and proc.exepath in (
+      /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app,
+      /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/jas_scanner)
+    and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/usr/local/lib/node_modules/npm/[.]npmrc$'
+
+- rule: Artefacts Package And Git Credential File Access
+  desc: A host process opened a potential package manager or Git credential file for reading.
+  condition: >
+    artefacts_open and container.id = host and evt.is_open_read = true
+    and (fd.name endswith "/.git-credentials"
+      or fd.name endswith "/.npmrc"
+      or fd.name endswith "/.pypirc"
+      or fd.name endswith "/.m2/settings.xml"
+      or fd.name endswith "/.terraform.d/credentials.tfrc.json"
+      or fd.name endswith "/pip.conf")
+    and not artefacts_scanner_image_npmrc_read
+  output: >
+    Potential package or Git credential read file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    parent_exe=%proc.aexepath[1] grandparent_exe=%proc.aexepath[2]
+    open_read=%evt.is_open_read open_write=%evt.is_open_write
+    event=%evt.type user=%user.name)
+  priority: NOTICE
+  source: syscall
+  tags: [github_actions, credentials]
+
+# --------------------------------------------------------------
+# Phase 3: upstream dependency containment (behavioural detection)
+# --------------------------------------------------------------
+
+# Recognize package managers and available process ancestry.
+# These are behavioural indicators, not trusted executable identities.
+# Do not classify every Node.js, Python or Java process as a package tool.
+- list: artefacts_package_managers
+  items:
+    - npm
+    - npx
+    - pnpm
+    - yarn
+    - pip
+    - pip3
+    - uv
+    - uvx
+    - poetry
+    - mvn
+    - mvnw
+    - gradle
+    - gradlew
+    - apt
+    - apt-get
+    - apk
+    - dnf
+    - microdnf
+    - yum
+
+- macro: artefacts_package_process
+  condition: >
+    proc.name in (artefacts_package_managers)
+    or proc.aname in (artefacts_package_managers)
+    or proc.name regex '^(pip[0-9]+([.][0-9]+)?|npm( .*)?)$'
+    or (proc.name regex '^python([0-9]+([.][0-9]+)?)?$'
+      and proc.args regex '^-m pip( |$)')
+    or (proc.name = node
+      and proc.args regex '^([^ ]*/)?(npm-cli|npx-cli)[.]js( |$)')
+    or (proc.name = java
+      and proc.args contains "org.codehaus.plexus.classworlds.launcher.Launcher")
+
+# Candidate Artifactory endpoints observed in the earlier GBS report.
+# IP-based detection only; refresh after DNS or infrastructure changes.
+- list: artefacts_dependency_registry_ips
+  items:
+    - "216.83.5.163"
+    - "2001:550:1800:8101:f816:3eff:fe25:c947"
+
+# Expected local and platform DNS endpoints.
+# Container DNS can differ: review any newly observed resolver.
+- list: artefacts_dependency_dns_resolvers
+  items:
+    - "127.0.0.53"
+    - "127.0.0.11"
+    - "168.63.129.16"
+
+- list: artefacts_dependency_loopback_ips
+  items: ["127.0.0.1", "::1"]
+
+# Detect TCP connection attempts, including non-blocking initiation.
+# Do not assume that an EINPROGRESS result means a completed connection.
+- rule: Artefacts Dependency Unexpected TCP Destination
+  desc: A package manager or identifiable descendant attempted TCP outside the expected registry and local service endpoints.
+  condition: >
+    artefacts_package_process
+    and evt.type = connect
+    and (evt.rawres >= 0 or evt.rawres in (-115, -114))
+    and fd.type in (ipv4, ipv6)
+    and fd.l4proto = tcp
+    and fd.rip exists and fd.rport exists
+    and not (
+      (fd.rip in (artefacts_dependency_registry_ips) and fd.rport = 443)
+      or (fd.rip in (artefacts_dependency_dns_resolvers) and fd.rport = 53)
+      or fd.rip in (artefacts_dependency_loopback_ips)
+    )
+  output: >
+    Dependency unexpected TCP destination
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    destination=%fd.rip port=%fd.rport result=%evt.rawres
+    container=%container.id user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, dependency_security, network_security]
+
+# UDP connect() alone does not prove data transmission.
+# Inspect successful sends/writes when captured with a known peer.
+- rule: Artefacts Dependency Unexpected UDP Send
+  desc: A package manager or identifiable descendant performed a UDP send outside expected DNS endpoints.
+  condition: >
+    artefacts_package_process
+    and evt.type in (sendto, sendmsg, sendmmsg, write, writev)
+    and evt.rawres > 0
+    and fd.type in (ipv4, ipv6)
+    and fd.l4proto = udp
+    and fd.rip exists and fd.rport exists
+    and not (fd.rport = 53 and fd.rip in (artefacts_dependency_dns_resolvers))
+  output: >
+    Dependency unexpected UDP send
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    destination=%fd.rip port=%fd.rport event=%evt.type
+    container=%container.id user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, dependency_security, network_security]
+
+# Cover other user homes and container paths, as well as runner paths.
+# Phase 2 already checks host Docker config reads separately.
+# Do not inspect or print credential contents.
+- rule: Artefacts Dependency Credential Access
+  desc: A package manager or identifiable descendant opened an unrelated credential file for reading.
+  condition: >
+    artefacts_package_process and artefacts_open
+    and evt.is_open_read = true
+    and (
+      fd.name regex '^/(root|home/[^/]+)/([.]aws|[.]azure|[.]config/gcloud|[.]kube|[.]ssh|[.]config/gh)/.+$'
+      or (fd.name regex '^/(root|home/[^/]+)/[.]docker/config[.]json$'
+        and not (container.id = host and fd.name = "/home/runner/.docker/config.json"))
+    )
+  output: >
+    Dependency unrelated credential read file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type container=%container.id user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, dependency_security, credentials]
+
+# Shell execution is normal for some lifecycle scripts.
+# Inventory it before attempting any restrictions.
+- rule: Artefacts Dependency Shell Execution
+  desc: A shell executed within an identifiable package manager process lineage.
+  condition: >
+    artefacts_exec and artefacts_package_process
+    and proc.name in (sh, bash, dash, zsh, ash, ksh)
+  output: >
+    Dependency shell execution
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    container=%container.id user=%user.name)
+  priority: NOTICE
+  source: syscall
+  tags: [github_actions, dependency_security]
+
+# --------------------------------------------------------------
+# Phase 4: behavioural baseline and execution drift
+# --------------------------------------------------------------
+
+# Detect direct execution from job-controlled locations. This does not
+# catch scripts passed as arguments to an existing interpreter.
+# Do not broadly flag /tmp: legitimate scanner activity may occur there.
+- rule: Artefacts Execution From Workspace Or Runner Temp
+  desc: A host executable was launched directly from a job-controlled path.
+  condition: >
+    artefacts_exec and container.id = host
+    and proc.exepath pmatch (
+      /home/runner/work/artifacts-artefacts/artifacts-artefacts,
+      /home/runner/work/_temp)
+  output: >
+    Job-controlled executable launched
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, behaviour_baseline]
+
+# Protect owns the port-80 denial. Detect other unusual TCP destinations
+# by port, without assuming a stable GitHub IP or blocking DNS fallback.
+- rule: Artefacts Unexpected Git Transport Port
+  desc: A Git HTTP helper initiated TCP outside HTTPS or expected DNS endpoints, excluding port 80 handled by Protect.
+  condition: >
+    container.id = host
+    and proc.exepath in (/usr/lib/git-core/git-remote-http, /usr/lib/git-core/git-remote-https)
+    and evt.type = connect
+    and (evt.rawres >= 0 or evt.rawres in (-115, -114))
+    and fd.type in (ipv4, ipv6) and fd.l4proto = tcp
+    and fd.rip exists and fd.rport exists
+    and not fd.rport in (443, 80)
+    and not (fd.rport = 53 and fd.rip in (artefacts_dependency_dns_resolvers))
+    and not artefacts_package_process
+  output: >
+    Unexpected Git transport port
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    destination=%fd.rip port=%fd.rport result=%evt.rawres user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, behaviour_baseline, network_security]
