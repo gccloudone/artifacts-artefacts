@@ -1,39 +1,18 @@
 ---
-# Supplemental GBS Analyze rules for gccloudone/artifacts-artefacts.
-#
-# Run alongside the Tetragon Protect policy.
-#
-# Protect: enforce predictable security boundaries.
-# Analyze: detect anomalous behaviour and operations not enforced.
-#
-# Network baseline: December 15, 2026.
-
-# --------------------------------------------------------------
-# Shared definitions
-# --------------------------------------------------------------
-
+# GBS phase 1: cumulative supplemental Falco rules.
+# Run with cicd-rules: 'true'. Capture starts before checkout.
+# These custom rules complement Protect; built-in rules may overlap intentionally.
 - macro: artefacts_open
   condition: >
-    evt.type in (open, openat, openat2, creat)
-    and evt.rawres >= 0
+    evt.type in (open, openat, openat2, creat) and evt.rawres >= 0
 
-- macro: artefacts_jfrog_cli
+- macro: artefacts_exec
   condition: >
-    proc.exepath startswith "/opt/hostedtoolcache/jf/"
-    and proc.exepath endswith "/x64/jf"
-
-- macro: artefacts_jfrog_scanner
-  condition: >
-    proc.exepath startswith "/home/runner/.jfrog/dependencies/"
-
-- macro: artefacts_jfrog_process
-  condition: >
-    artefacts_jfrog_cli or artefacts_jfrog_scanner
+    evt.type in (execve, execveat) and evt.rawres = 0
 
 - macro: artefacts_checkout
   condition: >
-    proc.exepath = /usr/bin/git
-    and proc.args startswith "checkout "
+    proc.exepath = /usr/bin/git and proc.args startswith "checkout "
     and proc.aexepath[1] endswith "/bin/node"
     and proc.acmdline[1] contains "/_actions/actions/checkout/"
 
@@ -42,251 +21,130 @@
     proc.exepath endswith "/bin/node"
     and proc.args contains "/_actions/actions/checkout/"
 
-- macro: artefacts_jfrog_setup_action
-  condition: >
-    proc.exepath endswith "/bin/node"
-    and proc.args contains "/_actions/jfrog/setup-jfrog-cli/"
-
-- macro: artefacts_docker_login_action
-  condition: >
-    proc.exepath endswith "/bin/node"
-    and proc.args contains "/_actions/docker/login-action/"
-
-- macro: artefacts_docker_client
-  condition: >
-    proc.exepath in (
-      /usr/bin/docker,
-      /usr/bin/dockerd,
-      /usr/libexec/docker/cli-plugins/docker-buildx
-    )
-
-# --------------------------------------------------------------
-# Network security
-# --------------------------------------------------------------
-
-- list: artefacts_dns_resolvers
-  items:
-    - "127.0.0.53"
-
-# Tetragon enforces TCP destination and port restrictions.
-#
-# UDP connect() is not evidence of data transmission.
-# Go uses UDP sockets during source address selection.
-#
-# Detect successful UDP send/write operations rather than
-# merely opening or connecting a UDP socket.
-
-- rule: Artefacts JFrog Unexpected UDP Transmission
-  desc: >
-    A JFrog executable performed a successful UDP send
-    or write outside the approved DNS resolver endpoint.
-  condition: >
-    artefacts_jfrog_process
-    and evt.type in (sendto, sendmsg, sendmmsg, write, writev)
-    and evt.rawres > 0
-    and fd.l4proto = udp
-    and fd.rip exists
-    and fd.rport exists
-    and not (
-      fd.rip in (artefacts_dns_resolvers)
-      and fd.rport = 53
-    )
-  output: >
-    JFrog unexpected UDP transmission
-    (process=%proc.name exe=%proc.exepath
-    parent=%proc.pname pid=%proc.pid
-    destination=%fd.rip port=%fd.rport
-    event=%evt.type user=%user.name)
-  priority: WARNING
-  source: syscall
-  tags: [github_actions, network_security, jfrog]
-
-# --------------------------------------------------------------
-# Build integrity
-# --------------------------------------------------------------
-
-- list: artefacts_protected_paths
+- list: artefacts_integrity_paths
   items:
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/workflows"
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.github/gbs"
     - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/examples"
-    - "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/config"
+    - "/home/runner/work/_actions"
+    - "/home/runner/actions-runner"
+    - "/opt/runner-cache/externals"
 
-# Tetragon prevents opening protected build inputs for writing.
-# Falco detects structural modifications that can occur without
-# opening the protected file for writing.
-
-- rule: Artefacts Protected Build Path Modification
-  desc: >
-    A protected workflow, security policy, Git configuration
-    or application build path was deleted, renamed, linked
-    or had its permissions or ownership changed.
+- rule: Artefacts Protected Path Structural Modification
+  desc: A protected path was removed, renamed, linked or had permissions changed.
   condition: >
-    evt.type in (
-      unlink, unlinkat, rmdir,
-      rename, renameat, renameat2,
-      link, linkat, symlink, symlinkat,
-      chmod, fchmod, fchmodat,
-      chown, fchown, lchown, fchownat
-    )
+    evt.type in (unlink, unlinkat, rmdir, rename, renameat, renameat2,
+      link, linkat, symlink, symlinkat, chmod, fchmod, fchmodat,
+      chown, fchown, lchown, fchownat)
     and evt.rawres >= 0
-    and (
-      fs.path.name pmatch (artefacts_protected_paths)
-      or fs.path.source pmatch (artefacts_protected_paths)
-      or fs.path.target pmatch (artefacts_protected_paths)
-      or (
-        evt.type in (fchmod, fchown)
-        and fd.name pmatch (artefacts_protected_paths)
-      )
-    )
-    and not artefacts_checkout
-    and not artefacts_checkout_action
+    and (fs.path.name pmatch (artefacts_integrity_paths)
+      or fs.path.source pmatch (artefacts_integrity_paths)
+      or fs.path.target pmatch (artefacts_integrity_paths)
+      or (evt.type in (fchmod, fchown) and fd.name pmatch (artefacts_integrity_paths)))
+    and not artefacts_checkout and not artefacts_checkout_action
   output: >
-    Protected build path modified
-    (process=%proc.name exe=%proc.exepath
-    parent=%proc.pname pid=%proc.pid
-    event=%evt.type file=%fd.name
-    path=%fs.path.name source=%fs.path.source
-    target=%fs.path.target user=%user.name)
+    Protected path modified path=%fs.path.name source=%fs.path.source target=%fs.path.target file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
   priority: CRITICAL
   source: syscall
   tags: [github_actions, build_integrity]
 
-# --------------------------------------------------------------
-# Docker credential protection
-# --------------------------------------------------------------
-
-# Docker authentication configuration may contain registry
-# credentials. Only known consumers are expected to read it.
-
-- rule: Artefacts Unexpected Docker Credential Read
-  desc: >
-    An unexpected executable opened Docker authentication
-    configuration for reading.
+- rule: Artefacts Sensitive System Configuration Write
+  desc: A host process opened a sensitive system configuration for writing.
   condition: >
-    artefacts_open
-    and evt.is_open_read = true
-    and fd.name = "/home/runner/.docker/config.json"
-    and not (
-      artefacts_docker_client
-      or artefacts_jfrog_cli
-      or artefacts_jfrog_setup_action
-      or artefacts_docker_login_action
-    )
+    artefacts_open and container.id = host and evt.is_open_write = true
+    and (fd.name in (/etc/ld.so.preload, /etc/sudoers, /etc/ld.so.conf)
+      or fd.name pmatch (/etc/sudoers.d, /etc/ld.so.conf.d, /etc/systemd/system, /usr/local/bin))
   output: >
-    Unexpected Docker credential file read
-    (process=%proc.name exe=%proc.exepath
-    parent=%proc.pname pid=%proc.pid
-    file=%fd.name user=%user.name)
-  priority: WARNING
-  source: syscall
-  tags: [github_actions, credentials, docker]
-
-# --------------------------------------------------------------
-# JFrog scanner integrity
-# --------------------------------------------------------------
-
-# JFrog legitimately downloads and installs scanner components.
-# Other processes should not modify these executables.
-
-- macro: artefacts_jfrog_scanner_executable
-  condition: >
-    fd.name startswith "/home/runner/.jfrog/dependencies/"
-    and (
-      fd.name endswith "/analyzerManager"
-      or fd.name endswith "/jas_scanner"
-      or fd.name endswith "/extractor_app"
-      or fd.name endswith "/indexer-app"
-      or fd.name endswith "/scanner"
-      or fd.name endswith "/tf_scanner"
-      or fd.name endswith "/applicability_scanner"
-    )
-
-- rule: Artefacts Unexpected Scanner Executable Write
-  desc: >
-    An unexpected executable opened a JFrog scanner
-    executable for writing.
-  condition: >
-    artefacts_open
-    and evt.is_open_write = true
-    and artefacts_jfrog_scanner_executable
-    and not artefacts_jfrog_cli
-  output: >
-    Unexpected scanner executable write
-    (process=%proc.name exe=%proc.exepath
-    parent=%proc.pname pid=%proc.pid
-    file=%fd.name user=%user.name)
+    Sensitive system configuration opened for writing file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
   priority: CRITICAL
   source: syscall
-  tags: [github_actions, build_integrity, jfrog]
+  tags: [github_actions, build_integrity]
 
-# Detect unexpected changes to the installed JFrog CLI.
-
-- rule: Artefacts Unexpected JFrog CLI Write
-  desc: >
-    An unexpected process opened the installed JFrog CLI
-    executable for writing.
+- rule: Artefacts Unexpected Git Hook Write
+  desc: A process opened a repository Git hook for writing.
   condition: >
-    artefacts_open
-    and evt.is_open_write = true
-    and fd.name startswith "/opt/hostedtoolcache/jf/"
-    and fd.name endswith "/x64/jf"
-    and not artefacts_jfrog_setup_action
+    artefacts_open and evt.is_open_write = true
+    and fd.name startswith "/home/runner/work/artifacts-artefacts/artifacts-artefacts/.git/hooks/"
+    and not (artefacts_checkout_action or proc.exepath in (/usr/bin/git, /usr/lib/git-core/git))
   output: >
-    Unexpected JFrog CLI executable write
-    (process=%proc.name exe=%proc.exepath
-    parent=%proc.pname pid=%proc.pid
-    file=%fd.name user=%user.name)
-  priority: CRITICAL
-  source: syscall
-  tags: [github_actions, build_integrity, jfrog]
-
-# --------------------------------------------------------------
-# JFrog credential protection
-# --------------------------------------------------------------
-
-# The JFrog configuration may contain authentication material.
-# Detect unexpected consumers rather than assuming a complete
-# read-access baseline.
-
-- rule: Artefacts Unexpected JFrog Credential Read
-  desc: >
-    An unexpected executable opened the JFrog CLI
-    configuration for reading.
-  condition: >
-    artefacts_open
-    and evt.is_open_read = true
-    and fd.name = "/home/runner/.jfrog/jfrog-cli.conf.v6"
-    and not (
-      artefacts_jfrog_cli
-      or artefacts_jfrog_scanner
-      or artefacts_jfrog_setup_action
-    )
-  output: >
-    Unexpected JFrog credential file read
-    (process=%proc.name exe=%proc.exepath
-    parent=%proc.pname pid=%proc.pid
-    file=%fd.name user=%user.name)
+    Unexpected Git hook write file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
   priority: WARNING
   source: syscall
-  tags: [github_actions, credentials, jfrog]
+  tags: [github_actions, build_integrity]
 
-# --------------------------------------------------------------
-# Log integrity
-# --------------------------------------------------------------
+- rule: Artefacts Workflow Command File Write
+  desc: A host process opened a runner workflow command file for writing. Legitimate writes are expected; review the writer.
+  condition: >
+    artefacts_open and container.id = host and evt.is_open_write = true
+    and fd.name startswith "/home/runner/work/_temp/_runner_file_commands/"
+    and (fd.name contains "/set_env_" or fd.name contains "/add_path_"
+      or fd.name contains "/set_output_" or fd.name contains "/save_state_")
+  output: >
+    Workflow command file write file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: NOTICE
+  source: syscall
+  tags: [github_actions, workflow_integrity]
 
-# Only ignore the scanner's temporary image-layer copy
-# of dpkg.log. Retain the default rule for host logs and
-# other processes.
+- rule: Artefacts Security Tool Control Command
+  desc: A host process executed a command that can alter kernel monitoring or security configuration.
+  condition: >
+    artefacts_exec and container.id = host
+    and (proc.name in (bpftool, rmmod, insmod)
+      or (proc.name = modprobe and proc.args startswith "-r ")
+      or (proc.name = sysctl and proc.args startswith "-w "))
+  output: >
+    Security tool control command executed
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, sensor_integrity]
 
+- rule: Artefacts Unexpected Recording File Access
+  desc: A host process opened the private GBS recording outside recognizable lifecycle tooling.
+  condition: >
+    artefacts_open and container.id = host
+    and fd.name regex '^/home/runner/work/_temp/gbs[.][A-Za-z0-9]{12}/(capture[.]scap|evidence[.]jsonl)$'
+    and not (proc.exepath in (/usr/bin/install, /usr/bin/coreutils)
+      and proc.acmdline contains "/_actions/gccloudone-aurora-collab/ghost-based-sensors/")
+    and not (proc.exepath startswith "/usr/bin/python"
+      and proc.args contains "/_actions/gccloudone-aurora-collab/ghost-based-sensors/"
+      and proc.args contains "/common/evidence.py")
+  output: >
+    Unexpected private recording file access file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: CRITICAL
+  source: syscall
+  tags: [github_actions, sensor_integrity]
+
+- rule: Artefacts Cross Process Memory Operation
+  desc: A host process performed a successful cross-process memory or ptrace operation; review legitimate debugging tools.
+  condition: >
+    container.id = host and evt.type in (ptrace, process_vm_readv, process_vm_writev)
+    and evt.rawres >= 0
+  output: >
+    Cross process memory operation
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials]
+
+# Existing scanner exception: a temporary unpacked image layer, not a host log.
 - rule: Clear Log Activities
   condition: >
-    and not (
-      container.id = host
-      and evt.type = openat
+    and not (container.id = host and evt.type = openat
       and proc.exepath = /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app
       and proc.pname = jas_scanner
-      and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$'
-    )
+      and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$')
   override:
     condition: append

@@ -19,7 +19,6 @@ on:
 env:
   REGISTRY: artifacts-artefacts.devops.cloud-nuage.canada.ca
   JFROG_CLI_AVOID_NEW_VERSION_WARNING: "true"
-  JFROG_CLI_RELEASES_REPO: "setup-jfrog-cli-server/ssc-dto-btn-jfrog-releases-remote"
 
 jobs:
   build-and-scan:

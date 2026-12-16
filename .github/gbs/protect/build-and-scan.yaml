@@ -1,229 +1,86 @@
 ---
-# Protection policy for the reusable application build workflow.
-# Activate after repository checkout and before JFrog setup.
+# GBS phase 1: cumulative host enforcement; activate after checkout.
+# No JFrog-specific network allowlist. GBS injects worker/namespace scope.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
-
 metadata:
   name: protect-app-build
-
 spec:
   kprobes:
-    # --------------------------------------------------------------
-    # Filesystem protection
-    # --------------------------------------------------------------
-    - call: security_file_open
-      syscall: false
-
-      args:
-        - index: 0
-          type: file
-
-        - index: 0
-          type: uint32
-          resolve: f_flags
-
-      selectors:
-        # Prevent modification of workflows, security policies
-        # and application build inputs after checkout.
-        - label: build-integrity
-          matchArgs:
-            - index: 0
-              operator: Prefix
-              values:
-                - '$GITHUB_WORKSPACE/.github/workflows/'
-                - '$GITHUB_WORKSPACE/.github/gbs/'
-                - '$GITHUB_WORKSPACE/examples/'
-
-            - args: [1]
-              operator: Mask
-              values: ['1', '2', '64', '512']
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-        # Restrict access to Git repository configuration.
-        - label: git-config-access
-          matchBinaries:
-            - operator: NotIn
-              values:
-                - '/usr/bin/git'
-                - '/usr/lib/git-core/git'
-                - '/usr/lib/git-core/git-remote-http'
-                - '/usr/lib/git-core/git-remote-https'
-                - '/opt/hostedtoolcache/jf/2.91.0/x64/jf'
-
-          matchArgs:
-            - index: 0
-              operator: Equal
-              values:
-                - '$GITHUB_WORKSPACE/.git/config'
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-        # JFrog requires read access to Git configuration
-        # for build-add-git, but must not modify it.
-        - label: jfrog-git-config-write
-          matchBinaries:
-            - operator: Prefix
-              values:
-                - '/opt/hostedtoolcache/jf/'
-
-          matchArgs:
-            - index: 0
-              operator: Equal
-              values:
-                - '$GITHUB_WORKSPACE/.git/config'
-
-            - args: [1]
-              operator: Mask
-              values: ['1', '2', '64', '512']
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-        # Prevent access to process environment and memory.
-        - label: process-data
-          matchArgs:
-            - index: 0
-              operator: Prefix
-              values:
-                - '/proc/'
-
-            - index: 0
-              operator: Postfix
-              values:
-                - '/environ'
-                - '/mem'
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-        # Prevent unexpected access to operating system
-        # password databases.
-        - label: password-files
-          matchBinaries:
-            - operator: NotIn
-              values:
-                - '/usr/bin/sudo'
-                - '/usr/sbin/unix_chkpwd'
-
-          matchArgs:
-            - index: 0
-              operator: Equal
-              values:
-                - '/etc/shadow'
-                - '/etc/gshadow'
-                - '/etc/security/opasswd'
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-    # --------------------------------------------------------------
-    # Network protection
-    # --------------------------------------------------------------
-    - call: security_socket_connect
-      syscall: false
-
-      args:
-        - index: 0
-          type: socket
-
-        - index: 1
-          type: sockaddr
-
-      selectors:
-        # Restrict JFrog CLI and scanner components to TCP 443.
-        - label: jfrog-tcp-port
-          matchBinaries:
-            - operator: Prefix
-              values:
-                - '/opt/hostedtoolcache/jf/'
-                - '/home/runner/.jfrog/dependencies/'
-
-          matchArgs:
-            - index: 0
-              operator: Protocol
-              values: [IPPROTO_TCP]
-
-            - index: 1
-              operator: Family
-              values: [AF_INET, AF_INET6]
-
-            - index: 1
-              operator: NotSPort
-              values: ['443']
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-        # Restrict JFrog CLI to recorded TCP destinations.
-        # Public release and GitHub addresses may change.
-        - label: jfrog-cli-destination
-          matchBinaries:
-            - operator: Prefix
-              values:
-                - '/opt/hostedtoolcache/jf/'
-
-          matchArgs:
-            - index: 0
-              operator: Protocol
-              values: [IPPROTO_TCP]
-
-            - index: 1
-              operator: Family
-              values: [AF_INET, AF_INET6]
-
-            - index: 1
-              operator: NotSAddr
-              values:
-                # artifacts-artefacts.devops.cloud-nuage.canada.ca
-                - '216.83.5.163/32'
-
-                # releases.jfrog.io
-                - '18.206.8.91/32'
-                - '52.203.138.11/32'
-
-                # releases-cdn.jfrog.io
-                - '13.226.209.26/32'
-
-                # api.github.com
-                - '140.82.114.6/32'
-
-          matchActions:
-            - action: Override
-              argError: -13
-
-        # Restrict JFrog scanner components exclusively
-        # to GC Artifactory.
-        - label: jfrog-scanner-destination
-          matchBinaries:
-            - operator: Prefix
-              values:
-                - '/home/runner/.jfrog/dependencies/'
-
-          matchArgs:
-            - index: 0
-              operator: Protocol
-              values: [IPPROTO_TCP]
-
-            - index: 1
-              operator: Family
-              values: [AF_INET, AF_INET6]
-
-            - index: 1
-              operator: NotSAddr
-              values:
-                # artifacts-artefacts.devops.cloud-nuage.canada.ca
-                - '216.83.5.163/32'
-
-          matchActions:
-            - action: Override
-              argError: -13
+  - call: security_file_open
+    syscall: false
+    args:
+    - index: 0
+      type: file
+    - index: 0
+      type: uint32
+      resolve: f_flags
+    selectors:
+    - label: build-runner-integrity
+      matchArgs:
+      - index: 0
+        operator: Prefix
+        values:
+        - $GITHUB_WORKSPACE/.github/workflows/
+        - $GITHUB_WORKSPACE/.github/gbs/
+        - $GITHUB_WORKSPACE/examples/
+        - /home/runner/work/_actions/
+        - /home/runner/actions-runner/
+        - /opt/runner-cache/externals/
+      - args:
+        - 1
+        operator: Mask
+        values:
+        - '1'
+        - '2'
+        - '512'
+      matchActions:
+      - action: Override
+        argError: -13
+    - label: git-config-access
+      matchBinaries:
+      - operator: NotIn
+        values:
+        - /usr/bin/git
+        - /usr/lib/git-core/git
+        - /usr/lib/git-core/git-remote-http
+        - /usr/lib/git-core/git-remote-https
+        - /opt/hostedtoolcache/jf/2.91.0/x64/jf
+      matchArgs:
+      - index: 0
+        operator: Equal
+        values:
+        - $GITHUB_WORKSPACE/.git/config
+      matchActions:
+      - action: Override
+        argError: -13
+    - label: process-data
+      matchArgs:
+      - index: 0
+        operator: Prefix
+        values:
+        - /proc/
+      - index: 0
+        operator: Postfix
+        values:
+        - /environ
+        - /mem
+      matchActions:
+      - action: Override
+        argError: -13
+    - label: password-files
+      matchBinaries:
+      - operator: NotIn
+        values:
+        - /usr/bin/sudo
+        - /usr/sbin/unix_chkpwd
+      matchArgs:
+      - index: 0
+        operator: Equal
+        values:
+        - /etc/shadow
+        - /etc/gshadow
+        - /etc/security/opasswd
+      matchActions:
+      - action: Override
+        argError: -13
