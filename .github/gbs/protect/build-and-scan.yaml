@@ -1,5 +1,5 @@
 ---
-# GBS phase 1: cumulative host enforcement.
+# GBS phase 2: cumulative host enforcement.
 # Activate after checkout.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
@@ -92,6 +92,46 @@ spec:
                 - '/etc/shadow'
                 - '/etc/gshadow'
                 - '/etc/security/opasswd'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        # Phase 2: deny access to credential stores not needed by this job.
+        # GitHub OIDC and registry authentication remain unchanged.
+        - label: unused-cloud-credential-paths
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/home/runner/.aws/'
+                - '/home/runner/.azure/'
+                - '/home/runner/.config/gcloud/'
+                - '/home/runner/.kube/'
+                - '/home/runner/.ssh/'
+                - '/home/runner/.config/gh/'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+    # Deny direct connections to known cloud instance metadata addresses.
+    # GBS applies its existing worker-descendant and namespace scope.
+    - call: security_socket_connect
+      syscall: false
+
+      args:
+        - index: 1
+          type: sockaddr
+
+      selectors:
+        - label: cloud-metadata-connect
+          matchArgs:
+            - index: 1
+              operator: SAddr
+              values:
+                - '169.254.169.254/32'
+                - 'fd00:ec2::254/128'
 
           matchActions:
             - action: Override

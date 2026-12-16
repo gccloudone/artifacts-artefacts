@@ -1,5 +1,5 @@
 ---
-# GBS phase 1: cumulative supplemental Falco rules.
+# GBS phase 2: cumulative supplemental Falco rules.
 # Run with cicd-rules: 'true'. Capture starts before checkout.
 # These custom rules complement Protect.
 
@@ -189,3 +189,74 @@
       and fd.name regex '^/tmp/tmp[a-z0-9_]{8}/unpacked/filesystem/blobs/sha256/[a-f0-9]{64}/var/log/dpkg[.]log$')
   override:
     condition: append
+
+# --------------------------------------------------------------
+# Phase 2: credential isolation
+# --------------------------------------------------------------
+
+# Keep legitimate registry clients working. These are detection
+# exceptions only, not additional Tetragon permissions.
+- macro: artefacts_docker_client
+  condition: >
+    proc.exepath in (/usr/bin/docker, /usr/bin/dockerd,
+      /usr/libexec/docker/cli-plugins/docker-buildx)
+
+- macro: artefacts_registry_client
+  condition: >
+    artefacts_docker_client
+    or (proc.exepath startswith "/opt/hostedtoolcache/jf/"
+      and proc.exepath endswith "/x64/jf")
+    or (artefacts_known_node_action
+      and (proc.args contains "/_actions/docker/login-action/"
+        or proc.args contains "/_actions/jfrog/setup-jfrog-cli/"))
+
+- rule: Artefacts Unexpected Docker Credential Read
+  desc: An unexpected host executable opened Docker registry authentication configuration for reading.
+  condition: >
+    artefacts_open and container.id = host
+    and evt.is_open_read = true
+    and fd.name = "/home/runner/.docker/config.json"
+    and not artefacts_registry_client
+  output: >
+    Unexpected Docker credential read file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials, docker]
+
+- rule: Artefacts Unexpected Docker Socket Connection
+  desc: An unexpected host executable initiated a connection to the Docker Unix socket.
+  condition: >
+    evt.type = connect and (evt.rawres >= 0 or evt.rawres = -115)
+    and container.id = host and fd.type = unix
+    and (fd.name contains "/var/run/docker.sock"
+      or fd.name contains "/run/docker.sock")
+    and not artefacts_registry_client
+  output: >
+    Unexpected Docker socket connection socket=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, credentials, docker]
+
+# Inventory potential credential readers before defining an allowlist.
+# Legitimate package tools can trigger this rule.
+- rule: Artefacts Package And Git Credential File Access
+  desc: A host process opened a potential package manager or Git credential file for reading.
+  condition: >
+    artefacts_open and container.id = host and evt.is_open_read = true
+    and (fd.name endswith "/.git-credentials"
+      or fd.name endswith "/.npmrc"
+      or fd.name endswith "/.pypirc"
+      or fd.name endswith "/.m2/settings.xml"
+      or fd.name endswith "/.terraform.d/credentials.tfrc.json"
+      or fd.name endswith "/pip.conf")
+  output: >
+    Potential package or Git credential read file=%fd.name
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: NOTICE
+  source: syscall
+  tags: [github_actions, credentials]
