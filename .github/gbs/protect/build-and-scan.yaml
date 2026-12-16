@@ -1,5 +1,5 @@
 ---
-# GBS phase 3: cumulative host enforcement.
+# GBS phase 4: cumulative host enforcement.
 # Activate after checkout.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
@@ -132,6 +132,29 @@ spec:
               values:
                 - '169.254.169.254/32'
                 - 'fd00:ec2::254/128'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        # Phase 4: disallow direct port-80 connections by Git HTTP helpers.
+        # Do not pin GitHub addresses or interfere with DNS port 53.
+        # sockaddr SPort matches the supplied peer port at this hook.
+        - label: git-cleartext-port
+          matchBinaries:
+            - operator: In
+              values:
+                - '/usr/lib/git-core/git-remote-http'
+                - '/usr/lib/git-core/git-remote-https'
+
+          matchArgs:
+            - index: 1
+              operator: Family
+              values: [AF_INET, AF_INET6]
+
+            - index: 1
+              operator: SPort
+              values: ['80']
 
           matchActions:
             - action: Override

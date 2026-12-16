@@ -1,5 +1,5 @@
 ---
-# GBS phase 3: cumulative supplemental Falco rules (tuned after second run).
+# GBS phase 4: cumulative supplemental Falco rules.
 # Run with cicd-rules: 'true'. Capture starts before checkout.
 # These custom rules complement Protect.
 
@@ -492,3 +492,47 @@
   priority: NOTICE
   source: syscall
   tags: [github_actions, dependency_security]
+
+# --------------------------------------------------------------
+# Phase 4: behavioural baseline and execution drift
+# --------------------------------------------------------------
+
+# Detect direct execution from job-controlled locations. This does not
+# catch scripts passed as arguments to an existing interpreter.
+# Do not broadly flag /tmp: legitimate scanner activity may occur there.
+- rule: Artefacts Execution From Workspace Or Runner Temp
+  desc: A host executable was launched directly from a job-controlled path.
+  condition: >
+    artefacts_exec and container.id = host
+    and proc.exepath pmatch (
+      /home/runner/work/artifacts-artefacts/artifacts-artefacts,
+      /home/runner/work/_temp)
+  output: >
+    Job-controlled executable launched
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    event=%evt.type user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, behaviour_baseline]
+
+# Protect owns the port-80 denial. Detect other unusual TCP destinations
+# by port, without assuming a stable GitHub IP or blocking DNS fallback.
+- rule: Artefacts Unexpected Git Transport Port
+  desc: A Git HTTP helper initiated TCP outside HTTPS or expected DNS endpoints, excluding port 80 handled by Protect.
+  condition: >
+    container.id = host
+    and proc.exepath in (/usr/lib/git-core/git-remote-http, /usr/lib/git-core/git-remote-https)
+    and evt.type = connect
+    and (evt.rawres >= 0 or evt.rawres in (-115, -114))
+    and fd.type in (ipv4, ipv6) and fd.l4proto = tcp
+    and fd.rip exists and fd.rport exists
+    and not fd.rport in (443, 80)
+    and not (fd.rport = 53 and fd.rip in (artefacts_dependency_dns_resolvers))
+    and not artefacts_package_process
+  output: >
+    Unexpected Git transport port
+    (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    destination=%fd.rip port=%fd.rport result=%evt.rawres user=%user.name)
+  priority: WARNING
+  source: syscall
+  tags: [github_actions, behaviour_baseline, network_security]
