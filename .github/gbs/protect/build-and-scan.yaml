@@ -1,5 +1,5 @@
 ---
-# GBS phase 2: cumulative host enforcement.
+# GBS phase 3: cumulative host enforcement.
 # Activate after checkout.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
@@ -132,6 +132,126 @@ spec:
               values:
                 - '169.254.169.254/32'
                 - 'fd00:ec2::254/128'
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+    # Phase 3: block write permission checks on sensitive host files.
+    # Keep the five existing file-open selectors unchanged.
+    # MAY_WRITE = 2; MAY_APPEND = 8. Read access is unaffected.
+    # This hook does not cover all open-time truncation or path changes.
+    - call: security_file_permission
+      syscall: false
+
+      args:
+        - index: 0
+          type: file
+
+        - index: 1
+          type: int
+
+      selectors:
+        - label: trust-and-system-config-dirs
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/etc/ssl/certs/'
+                - '/usr/local/share/ca-certificates/'
+                - '/usr/share/ca-certificates/'
+                - '/etc/pki/'
+                - '/etc/sudoers.d/'
+                - '/etc/ld.so.conf.d/'
+                - '/etc/systemd/system/'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: system-executable-dirs
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/usr/bin/'
+                - '/usr/sbin/'
+                - '/usr/local/bin/'
+                - '/usr/local/sbin/'
+                - '/bin/'
+                - '/sbin/'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: package-repositories-and-git-hooks
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - '/etc/apt/sources.list.d/'
+                - '/etc/apt/apt.conf.d/'
+                - '/etc/apt/keyrings/'
+                - '/etc/yum.repos.d/'
+                - '/etc/dnf/repos.d/'
+                - '/etc/apk/keys/'
+                - '$GITHUB_WORKSPACE/.git/hooks/'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: sensitive-system-config-files
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '/etc/ca-certificates.conf'
+                - '/etc/sudoers'
+                - '/etc/ld.so.preload'
+                - '/etc/ld.so.conf'
+                - '/etc/apt/sources.list'
+                - '/etc/apk/repositories'
+                - '/etc/dnf/dnf.conf'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
+
+          matchActions:
+            - action: Override
+              argError: -13
+
+        - label: root-dependency-lockfiles
+          matchArgs:
+            - index: 0
+              operator: Equal
+              values:
+                - '$GITHUB_WORKSPACE/package-lock.json'
+                - '$GITHUB_WORKSPACE/npm-shrinkwrap.json'
+                - '$GITHUB_WORKSPACE/pnpm-lock.yaml'
+                - '$GITHUB_WORKSPACE/yarn.lock'
+                - '$GITHUB_WORKSPACE/uv.lock'
+                - '$GITHUB_WORKSPACE/poetry.lock'
+                - '$GITHUB_WORKSPACE/Pipfile.lock'
+                - '$GITHUB_WORKSPACE/gradle.lockfile'
+
+            - index: 1
+              operator: Mask
+              values: ['2', '8']
 
           matchActions:
             - action: Override
