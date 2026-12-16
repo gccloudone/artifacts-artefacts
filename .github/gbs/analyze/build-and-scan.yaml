@@ -1,5 +1,5 @@
 ---
-# GBS phase 3: cumulative supplemental Falco rules (tuned after first run).
+# GBS phase 3: cumulative supplemental Falco rules (tuned after second run).
 # Run with cicd-rules: 'true'. Capture starts before checkout.
 # These custom rules complement Protect.
 
@@ -172,15 +172,19 @@
   source: syscall
   tags: [github_actions, build_integrity]
 
-# Only ENV/OUTPUT files for direct bash helpers of known runner Actions.
-# Require the runner-provided Node runtime and Runner.Worker ancestry.
-# Do not exempt PATH, STATE, arbitrary bash steps or unknown Actions.
+# ENV/OUTPUT writes by direct Bash helpers of known Actions, or by the
+# observed runner-owned Node MainThread when replay lacks ancestry details.
+# The fallback trusts the immediate runtime, not the identity of an Action.
+# PATH/STATE writes and other Bash invocations are not exempted by this macro.
 - macro: artefacts_known_action_shell_env_output
   condition: >
     proc.exepath = /usr/bin/bash
+    and user.name = runner
+    and evt.type = openat
     and proc.aexepath[1] regex '^/opt/runner-cache/externals/node[0-9]+/bin/node$'
-    and proc.aexepath[2] regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
-    and proc.acmdline[1] regex '(^| )/home/runner/work/_actions/(actions/checkout|jfrog/setup-jfrog-cli|docker/login-action|gccloudone-aurora-collab/ghost-based-sensors)/[^/]+/[^ ]+( |$)'
+    and ((proc.aexepath[2] regex '^/home/runner/actions-runner/(cached/[^/]+/)?bin/Runner[.]Worker$'
+      and proc.acmdline[1] regex '(^| )/home/runner/work/_actions/(actions/checkout|jfrog/setup-jfrog-cli|docker/login-action|gccloudone-aurora-collab/ghost-based-sensors)/[^/]+/[^ ]+( |$)')
+      or proc.pname = MainThread)
     and fd.name regex '^/home/runner/work/_temp/_runner_file_commands/(set_env|set_output)_[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$'
 
 - rule: Artefacts Workflow Command File Write
@@ -196,6 +200,8 @@
   output: >
     Unexpected workflow command file write file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    parent_exe=%proc.aexepath[1] grandparent_exe=%proc.aexepath[2]
+    open_read=%evt.is_open_read open_write=%evt.is_open_write
     event=%evt.type user=%user.name)
   priority: NOTICE
   source: syscall
@@ -312,10 +318,13 @@
 # Legitimate package tools can trigger this rule.
 # Scanner reads the bundled npm configuration from an unpacked image layer.
 # No exemption for workspace, runner-home or other image credential files.
+# This is a credential-read rule: allow the specific image npmrc read
+# even when opened read/write, without granting a general write exception.
 - macro: artefacts_scanner_image_npmrc_read
   condition: >
     container.id = host and evt.type = openat
-    and evt.is_open_read = true and evt.is_open_write = false
+    and evt.is_open_read = true
+    and user.name = runner
     and proc.pname = jas_scanner
     and proc.exepath in (
       /home/runner/.jfrog/dependencies/analyzerManager/jas_scanner/_internal/extractor_app/extractor_app,
@@ -336,6 +345,8 @@
   output: >
     Potential package or Git credential read file=%fd.name
     (process=%proc.name exe=%proc.exepath parent=%proc.pname pid=%proc.pid
+    parent_exe=%proc.aexepath[1] grandparent_exe=%proc.aexepath[2]
+    open_read=%evt.is_open_read open_write=%evt.is_open_write
     event=%evt.type user=%user.name)
   priority: NOTICE
   source: syscall
