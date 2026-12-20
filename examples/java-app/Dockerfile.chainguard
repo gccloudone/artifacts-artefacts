@@ -1,9 +1,9 @@
-FROM artifacts-artefacts.devops.cloud-nuage.canada.ca/docker-chainguard-remote/ssc-spc.gc.ca/jdk@sha256:6f0c14397c95ceb2f4bad6bdab747b9fcd3b7d0f6e7ca78746819923838a3182 AS builder
+FROM artifacts-artefacts.devops.cloud-nuage.canada.ca/docker-chainguard-remote/ssc-spc.gc.ca/jdk@sha256:d132c659240d1349117cdf08d052bd311d9afe453a870fbf7bd230794f5f5365 AS builder
 WORKDIR /app
 COPY src/main/java/com/example/*.java ./
 RUN javac *.java
 
-FROM artifacts-artefacts.devops.cloud-nuage.canada.ca/docker-chainguard-remote/ssc-spc.gc.ca/jre@sha256:7b524d0ad6fff98ce02c5d7d8218f51571180c4caf36dcef765aae5b0a73472c
+FROM artifacts-artefacts.devops.cloud-nuage.canada.ca/docker-chainguard-remote/ssc-spc.gc.ca/jre@sha256:1172d5be7369543b1879ee3d202fe1a0520b488de86962e62a6205ef6fce69d0
 WORKDIR /app
 COPY --from=builder /app/*.class ./
 EXPOSE 8080
